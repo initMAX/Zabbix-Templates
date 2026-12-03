@@ -81,14 +81,14 @@ zabbix_export:
                   value: '{#JAIL}'
               trigger_prototypes:
                 - uuid: d7b4030030944ef6bed26b6a2c59269e
-                  expression: 'last(/Fail2ban/fail2ban.actions.curr_banned[{#JAIL}])>{$CURRENTLY.BANNED.IPS.WARN}'
-                  name: 'Fail2ban {#JAIL}: currently banned IPs exceeds {$CURRENTLY.BANNED.IPS.WARN}'
-                  event_name: 'Fail2ban {#JAIL}: banned IPs exceed {$CURRENTLY.BANNED.IPS.WARN} (now {ITEM.LASTVALUE})'
+                  expression: 'last(/Fail2ban/fail2ban.actions.curr_banned[{#JAIL}])>{$CURRENTLY.BANNED.IPS.WARN:"{#JAIL}"}'
+                  name: 'Fail2ban {#JAIL}: currently banned IPs exceeds {$CURRENTLY.BANNED.IPS.WARN:"{#JAIL}"}'
+                  event_name: 'Fail2ban {#JAIL}: banned IPs exceed {$CURRENTLY.BANNED.IPS.WARN:"{#JAIL}"} (now {ITEM.LASTVALUE})'
                   priority: WARNING
                 - uuid: a8ca6b87d20f433a9a13be03400d4842
-                  expression: 'last(/Fail2ban/fail2ban.actions.curr_banned[{#JAIL}])>{$CURRENTLY.BANNED.IPS.EXCEEDS}'
-                  name: 'Fail2ban {#JAIL}: currently banned IPs exceeds {$CURRENTLY.BANNED.IPS.EXCEEDS}'
-                  event_name: 'Fail2ban {#JAIL}: banned IPs exceed {$CURRENTLY.BANNED.IPS.EXCEEDS} (now {ITEM.LASTVALUE})'
+                  expression: 'last(/Fail2ban/fail2ban.actions.curr_banned[{#JAIL}])>{$CURRENTLY.BANNED.IPS.EXCEEDS:"{#JAIL}"}'
+                  name: 'Fail2ban {#JAIL}: currently banned IPs exceeds {$CURRENTLY.BANNED.IPS.EXCEEDS:"{#JAIL}"}'
+                  event_name: 'Fail2ban {#JAIL}: banned IPs exceed {$CURRENTLY.BANNED.IPS.EXCEEDS:"{#JAIL}"} (now {ITEM.LASTVALUE})'
                   priority: HIGH
             - uuid: f375fb538b11437aa2d916e07b86f94a
               name: 'Fail2ban {#JAIL}: banned IPs (list)'
@@ -181,8 +181,8 @@ zabbix_export:
                 - uuid: 2f1a2a2378de4e74bb5432d1ab476497
                   expression: |
                     last(/Fail2ban/fail2ban.filter.total_failed[{#JAIL}]) -
-                    first(/Fail2ban/fail2ban.filter.total_failed[{#JAIL}],{$SPIKE.IN.FAILED.LOGINS_TIME}) > {$SPIKE.IN.FAILED.LOGINS}
-                  name: 'Fail2ban {#JAIL}: spike in failed logins (> {$SPIKE.IN.FAILED.LOGINS})'
+                    first(/Fail2ban/fail2ban.filter.total_failed[{#JAIL}],{$SPIKE.IN.FAILED.LOGINS_TIME}) > {$SPIKE.IN.FAILED.LOGINS:"{#JAIL}"}
+                  name: 'Fail2ban {#JAIL}: spike in failed logins (> {$SPIKE.IN.FAILED.LOGINS:"{#JAIL}"})'
                   priority: HIGH
             - uuid: 8cc0b05211fc4278b2feb46727a4ca97
               name: 'Fail2ban {#JAIL} status'
