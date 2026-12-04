@@ -1,0 +1,430 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 612cd71d525444e8a35d3ec35f6272ee
+      name: Templates/initMAX
+  templates:
+    - uuid: 59ed666ab1654062a4191b1d74af92d4
+      template: 'Not Supported Items by Zabbix API'
+      name: 'Not Supported Items by Zabbix API'
+      description: |
+        Counts the unsupported items of a host and the items its discovery rules no longer find, and lists them with their errors.
+
+        The number of unsupported items comes from the Zabbix internal check and needs nothing on the host. The lists and the items no longer discovered come from the Zabbix API: set an API token in {$NS.API.KEY} and the frontend URL in {$NS.API.URL}. The token is sent in the Authorization header, as Zabbix 7.2 and newer require.
+
+        More of our templates can be found on
+        https://git.initmax.cz/initMAX-Public/zabbix-templates
+
+        Developed by initMAX s.r.o.
+        https://www.initmax.com
+      vendor:
+        name: initMAX s.r.o.
+        version: 7.0-1
+      groups:
+        - name: Templates/initMAX
+      items:
+        - uuid: 0042efa2c77548c88780ddf38bb28d20
+          name: 'Get items from the Zabbix API'
+          type: SCRIPT
+          key: items.api.get
+          delay: 1h
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          params: |
+            var params = JSON.parse(value);
+            var url = params.url.replace(/\/+$/, '') + '/api_jsonrpc.php';
+
+            function api(method, apiParams) {
+                var request = new HttpRequest();
+                request.addHeader('Content-Type: application/json-rpc');
+                request.addHeader('Authorization: Bearer ' + params.token);
+                var response = request.post(url, JSON.stringify({jsonrpc: '2.0', method: method, params: apiParams, id: 1}));
+                if (request.getStatus() !== 200) {
+                    throw 'Zabbix API answered HTTP ' + request.getStatus() + ' at ' + url;
+                }
+                response = JSON.parse(response);
+                if (response.error) {
+                    throw 'Zabbix API: ' + response.error.message + ' ' + response.error.data;
+                }
+                return response.result;
+            }
+
+            if (params.token === '') {
+                throw 'The API token macro NS.API.KEY is empty.';
+            }
+
+            var hosts = api('host.get', {output: ['hostid'], filter: {host: params.host}});
+            if (hosts.length === 0) {
+                throw 'The API token cannot read host "' + params.host + '".';
+            }
+
+            var items = api('item.get', {
+                hostids: hosts[0].hostid,
+                output: ['name_resolved', 'key_', 'state', 'error'],
+                selectItemDiscovery: ['status', 'ts_delete'],
+                filter: {status: 0},
+                sortfield: 'name'
+            });
+
+            var unsupported = [];
+            var lost = [];
+            for (var i = 0; i < items.length; i++) {
+                var item = items[i];
+                var discovery = item.itemDiscovery;
+                if (item.state === '1') {
+                    unsupported.push(item.name_resolved + ' [' + item.key_ + ']: ' + item.error);
+                }
+                if (discovery && !Array.isArray(discovery) && (discovery.status === '1' || discovery.ts_delete !== '0')) {
+                    lost.push(item.name_resolved + ' [' + item.key_ + ']');
+                }
+            }
+
+            return JSON.stringify({unsupported: unsupported, lost: lost});
+          description: 'Enabled items of this host with their state and discovery data, read through the Zabbix API.'
+          timeout: 30s
+          parameters:
+            - name: host
+              value: '{HOST.HOST}'
+            - name: token
+              value: '{$NS.API.KEY}'
+            - name: url
+              value: '{$NS.API.URL}'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: eded5c084b0644559668e16133d14e12
+          name: 'List of items no longer discovered'
+          type: DEPENDENT
+          key: items.nld.list
+          delay: '0'
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Items whose discovery rule no longer finds them, one per line.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var list = JSON.parse(value).lost;
+                  if (list.length === 0) {
+                      return 'No items are waiting for deletion.';
+                  }
+                  var shown = list.slice(0, 50);
+                  if (list.length > shown.length) {
+                      shown.push('... and ' + (list.length - shown.length) + ' more');
+                  }
+                  return shown.join('\n');
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 12h
+          master_item:
+            key: items.api.get
+          tags:
+            - tag: component
+              value: items
+        - uuid: cb7553bcc3e04876b3591342ea8ff3ff
+          name: 'List of unsupported items'
+          type: DEPENDENT
+          key: items.unsupported.list
+          delay: '0'
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Unsupported items with their error, one per line.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var list = JSON.parse(value).unsupported;
+                  if (list.length === 0) {
+                      return 'No unsupported items.';
+                  }
+                  var shown = list.slice(0, 50);
+                  if (list.length > shown.length) {
+                      shown.push('... and ' + (list.length - shown.length) + ' more');
+                  }
+                  return shown.join('\n');
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 12h
+          master_item:
+            key: items.api.get
+          tags:
+            - tag: component
+              value: items
+        - uuid: bf5634a063a341eb80da7638788fb2fd
+          name: 'Unsupported items, in %'
+          type: CALCULATED
+          key: items.unsupported.pused
+          delay: 10m
+          value_type: FLOAT
+          units: '%'
+          params: '100*last(//zabbix[host,,items_unsupported])/last(//zabbix[host,,items])'
+          description: 'Share of the enabled items of this host that are unsupported.'
+          tags:
+            - tag: component
+              value: items
+        - uuid: 252b7505485e407ab52194f83e4a80f3
+          name: 'Number of items no longer discovered'
+          type: DEPENDENT
+          key: nld.item.count
+          delay: '0'
+          description: 'Items whose discovery rule no longer finds them; Zabbix disables or deletes them when the lifetime of the rule runs out.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - 'return JSON.parse(value).lost.length;'
+          master_item:
+            key: items.api.get
+          tags:
+            - tag: component
+              value: items
+          triggers:
+            - uuid: 62fb04aad1554ce7b0ae952a55f3217c
+              expression: 'last(/Not Supported Items by Zabbix API/nld.item.count)>{$NLD.ITEMS.COUNT}'
+              name: 'Items: More than {$NLD.ITEMS.COUNT} items no longer discovered'
+              opdata: 'No longer discovered: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'The list is in the item "List of items no longer discovered".'
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: notice
+            - uuid: 4a2a9ada6c7b4eb2a41857fbf3ab7b9f
+              expression: 'last(/Not Supported Items by Zabbix API/nld.item.count,#1)>last(/Not Supported Items by Zabbix API/nld.item.count,#2)'
+              name: 'Items: Number of items no longer discovered is rising'
+              opdata: 'No longer discovered: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'More items than an hour ago are no longer discovered. The list is in the item "List of items no longer discovered".'
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: notice
+            - uuid: b103d8b3f191428397017469952e0101
+              expression: 'nodata(/Not Supported Items by Zabbix API/nld.item.count,3h)=1'
+              name: 'Items: Failed to fetch items from the Zabbix API (or no data for 3h)'
+              priority: WARNING
+              description: |
+                The item "Get items from the Zabbix API" returned nothing for 3 hours; its error says why. Usual causes:
+                - the API token macro NS.API.KEY is empty, the token expired or its user is disabled,
+                - the user of the token may not read this host,
+                - the macro NS.API.URL is not the frontend URL the Zabbix server or proxy can reach.
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 02a3d5cb11a64082850bf2176fbc490a
+          name: 'Number of enabled items'
+          type: INTERNAL
+          key: 'zabbix[host,,items]'
+          delay: 10m
+          description: 'Enabled items of this host, supported and unsupported.'
+          tags:
+            - tag: component
+              value: items
+        - uuid: 6bda05e417ec42ae98518aa0afa577db
+          name: 'Number of unsupported items'
+          type: INTERNAL
+          key: 'zabbix[host,,items_unsupported]'
+          delay: 10m
+          description: 'Enabled items of this host that are unsupported. Counted by Zabbix itself, no API token needed.'
+          tags:
+            - tag: component
+              value: items
+          triggers:
+            - uuid: d4e5d62ebeff47f49e503458e9e57697
+              expression: 'last(/Not Supported Items by Zabbix API/zabbix[host,,items_unsupported])>{$NS.ITEMS.COUNT}'
+              name: 'Items: More than {$NS.ITEMS.COUNT} unsupported items'
+              opdata: 'Unsupported: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'The list with the errors is in the item "List of unsupported items".'
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: notice
+            - uuid: 6ef3f641daef4fe883263f02f2e4cbe5
+              expression: 'last(/Not Supported Items by Zabbix API/zabbix[host,,items_unsupported])>last(/Not Supported Items by Zabbix API/zabbix[host,,items_unsupported],#1:now-1h)'
+              name: 'Items: Number of unsupported items is rising'
+              opdata: 'Unsupported: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'More items are unsupported than an hour ago. The list with the errors is in the item "List of unsupported items".'
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: notice
+      tags:
+        - tag: class
+          value: software
+        - tag: target
+          value: zabbix
+      macros:
+        - macro: '{$NLD.ITEMS.COUNT}'
+          value: '10'
+          description: 'Number of items no longer discovered above which a problem is raised.'
+        - macro: '{$NS.API.KEY}'
+          type: SECRET_TEXT
+          description: 'API token of a user that may read this host (Users > API tokens).'
+        - macro: '{$NS.API.URL}'
+          value: 'https://<zabbix.dns>/zabbix'
+          description: 'URL of the Zabbix frontend, without /api_jsonrpc.php, as the Zabbix server or proxy reaches it.'
+        - macro: '{$NS.ITEMS.COUNT}'
+          value: '10'
+          description: 'Number of unsupported items above which a problem is raised.'
+      dashboards:
+        - uuid: 66d924b01f0d4e82a8d47091e5a8bf6c
+          name: 'Items health'
+          pages:
+            - widgets:
+                - type: item
+                  name: 'Enabled items'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Not Supported Items by Zabbix API'
+                        key: 'zabbix[host,,items]'
+                    - type: STRING
+                      name: reference
+                      value: AAAAA
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                - type: item
+                  name: 'Unsupported items'
+                  x: '18'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Not Supported Items by Zabbix API'
+                        key: 'zabbix[host,,items_unsupported]'
+                    - type: STRING
+                      name: reference
+                      value: AAAAB
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: FFBF59
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '1'
+                - type: item
+                  name: 'Unsupported items, in %'
+                  x: '36'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '1'
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Not Supported Items by Zabbix API'
+                        key: items.unsupported.pused
+                    - type: STRING
+                      name: reference
+                      value: AAAAC
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                - type: item
+                  name: 'Items no longer discovered'
+                  x: '54'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Not Supported Items by Zabbix API'
+                        key: nld.item.count
+                    - type: STRING
+                      name: reference
+                      value: AAAAD
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: FFBF59
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '1'
+                - type: itemhistory
+                  name: 'Unsupported and no longer discovered items'
+                  'y': '3'
+                  width: '72'
+                  height: '7'
+                  fields:
+                    - type: ITEM
+                      name: columns.0.itemid
+                      value:
+                        host: 'Not Supported Items by Zabbix API'
+                        key: items.unsupported.list
+                    - type: STRING
+                      name: columns.0.name
+                      value: 'Unsupported items'
+                    - type: ITEM
+                      name: columns.1.itemid
+                      value:
+                        host: 'Not Supported Items by Zabbix API'
+                        key: items.nld.list
+                    - type: STRING
+                      name: columns.1.name
+                      value: 'No longer discovered'
+                    - type: STRING
+                      name: reference
+                      value: AAAAE
+                    - type: INTEGER
+                      name: show_lines
+                      value: '1'
+                    - type: INTEGER
+                      name: show_timestamp
+                      value: '1'
+                    - type: STRING
+                      name: time_period.from
+                      value: now-1d
+                    - type: STRING
+                      name: time_period.to
+                      value: now
+                - type: svggraph
+                  name: 'Unsupported and no longer discovered items'
+                  'y': '10'
+                  width: '72'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color
+                      value: E45959
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Number of unsupported items'
+                    - type: INTEGER
+                      name: ds.0.width
+                      value: '2'
+                    - type: STRING
+                      name: ds.1.color
+                      value: FFA059
+                    - type: STRING
+                      name: ds.1.items.0
+                      value: 'Number of items no longer discovered'
+                    - type: INTEGER
+                      name: ds.1.width
+                      value: '2'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '2'
+                    - type: STRING
+                      name: reference
+                      value: AAAAF
+                    - type: INTEGER
+                      name: righty
+                      value: '0'

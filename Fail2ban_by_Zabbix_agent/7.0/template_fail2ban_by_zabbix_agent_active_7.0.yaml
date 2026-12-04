@@ -1,0 +1,450 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 612cd71d525444e8a35d3ec35f6272ee
+      name: Templates/initMAX
+  templates:
+    - uuid: ce8cbfb6afd54a62a1219247474f6d4f
+      template: 'Fail2ban by Zabbix agent active'
+      name: 'Fail2ban by Zabbix agent active'
+      description: |
+        More of our templates can be found on https://git.initmax.cz/initMAX-Public/zabbix-templates
+        
+        Developed by initMAX s.r.o.
+        https://www.initmax.com
+      vendor:
+        name: 'initMAX s.r.o.'
+        version: 7.0-4
+      groups:
+        - name: Templates/initMAX
+      items:
+        - uuid: 482a884406aa4ca1bab669e4a9f1d3fa
+          name: 'Fail2Ban service status'
+          type: ZABBIX_ACTIVE
+          key: 'proc.num[,,,fail2ban]'
+          history: 7d
+          trends: 90d
+          valuemap:
+            name: 'Service state'
+          preprocessing:
+            - type: IN_RANGE
+              parameters:
+                - '0'
+                - '1'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '1'
+          tags:
+            - tag: Application
+              value: Fail2ban
+            - tag: RAW
+          triggers:
+            - uuid: 0e2c41b187844e1d9c10861ad9d2e5c0
+              expression: 'max(/Fail2ban by Zabbix agent active/proc.num[,,,fail2ban],#3)=0'
+              name: 'Fail2ban server is not running!'
+              priority: HIGH
+              tags:
+                - tag: App
+                  value: Fail2ban
+      discovery_rules:
+        - uuid: a8391524dbac4b41b16129031c565ced
+          name: 'Fail2ban discovery'
+          type: ZABBIX_ACTIVE
+          key: fail2ban.discovery
+          delay: 1h
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#JAIL}'
+                value: '{$FAIL2BAN.MATCHES}'
+                formulaid: A
+              - macro: '{#JAIL}'
+                value: '{$FAIL2BAN.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+                formulaid: B
+          description: 'Discovery of jails from fail2ban daemon.'
+          item_prototypes:
+            - uuid: 1f2198a8ae9b4bf0af5ef381ed2a290a
+              name: 'Fail2ban {#JAIL}: banned IPs (count)'
+              type: DEPENDENT
+              key: 'fail2ban.actions.curr_banned[{#JAIL}]'
+              delay: '0'
+              history: 7d
+              preprocessing:
+                - type: REGEX
+                  parameters:
+                    - 'Currently banned:\s+(\d+)'
+                    - \1
+              master_item:
+                key: 'fail2ban.status[{#JAIL}]'
+              tags:
+                - tag: Application
+                  value: Fail2ban
+                - tag: Service
+                  value: '{#JAIL}'
+              trigger_prototypes:
+                - uuid: c8093570437343eb9563f33bc464fd42
+                  expression: 'last(/Fail2ban by Zabbix agent active/fail2ban.actions.curr_banned[{#JAIL}])>{$CURRENTLY.BANNED.IPS.WARN:"{#JAIL}"}'
+                  name: 'Fail2ban {#JAIL}: currently banned IPs exceeds {$CURRENTLY.BANNED.IPS.WARN:"{#JAIL}"}'
+                  event_name: 'Fail2ban {#JAIL}: banned IPs exceed {$CURRENTLY.BANNED.IPS.WARN:"{#JAIL}"} (now {ITEM.LASTVALUE})'
+                  priority: WARNING
+                - uuid: d81d9a323d6e48a69bb60c7a7e9423a4
+                  expression: 'last(/Fail2ban by Zabbix agent active/fail2ban.actions.curr_banned[{#JAIL}])>{$CURRENTLY.BANNED.IPS.EXCEEDS:"{#JAIL}"}'
+                  name: 'Fail2ban {#JAIL}: currently banned IPs exceeds {$CURRENTLY.BANNED.IPS.EXCEEDS:"{#JAIL}"}'
+                  event_name: 'Fail2ban {#JAIL}: banned IPs exceed {$CURRENTLY.BANNED.IPS.EXCEEDS:"{#JAIL}"} (now {ITEM.LASTVALUE})'
+                  priority: HIGH
+                - uuid: 1c3ab947cd174bc7b3e68982d65965da
+                  expression: 'nodata(/Fail2ban by Zabbix agent active/fail2ban.actions.curr_banned[{#JAIL}],30m)=1'
+                  name: 'Fail2ban {#JAIL}: Failed to fetch jail status (or no data for 30m)'
+                  priority: WARNING
+                  description: 'The UserParameter fail2ban.status returned nothing for 30 minutes. Usual causes: the sudo rule for the user zabbix is missing, fail2ban-client is not at /usr/bin/fail2ban-client, or the jail no longer exists.'
+                  tags:
+                    - tag: scope
+                      value: availability
+            - uuid: 3df43f9e4c0c477a852c495e0bb939f8
+              name: 'Fail2ban {#JAIL}: banned IPs (list)'
+              type: DEPENDENT
+              key: 'fail2ban.actions.ip_list[{#JAIL}]'
+              delay: '0'
+              history: 1d
+              value_type: TEXT
+              trends: '0'
+              preprocessing:
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      // Extract the full “Banned IP list:” line
+                      var m = value.match(/Banned IP list:\s*(.*)$/);
+                      if (!m || !m[1]) {
+                          return '';               // no IPs → return empty string
+                      }
+                      
+                      // One banned IP per line, sorted.
+                      var ips = m[1].trim().split(/\s+/)
+                                     .filter(String)
+                                     .sort();
+                      
+                      return ips.join('\n');
+              master_item:
+                key: 'fail2ban.status[{#JAIL}]'
+              tags:
+                - tag: Application
+                  value: Fail2ban
+                - tag: Service
+                  value: '{#JAIL}'
+            - uuid: c93dd294fb704aab9f20a0e8830ad4c6
+              name: 'Fail2ban {#JAIL}: IPs ever banned (total)'
+              type: DEPENDENT
+              key: 'fail2ban.actions.total_banned[{#JAIL}]'
+              delay: '0'
+              history: 7d
+              preprocessing:
+                - type: REGEX
+                  parameters:
+                    - 'Total banned:\s+(\d+)'
+                    - \1
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: 'fail2ban.status[{#JAIL}]'
+              tags:
+                - tag: Application
+                  value: Fail2ban
+                - tag: Service
+                  value: '{#JAIL}'
+            - uuid: cd6bdb40112e4745839033dcc70be58b
+              name: 'Fail2ban {#JAIL}: login attempts currently failed'
+              type: DEPENDENT
+              key: 'fail2ban.filter.curr_failed[{#JAIL}]'
+              delay: '0'
+              history: 7d
+              preprocessing:
+                - type: REGEX
+                  parameters:
+                    - 'Currently failed:\s+(\d+)'
+                    - \1
+              master_item:
+                key: 'fail2ban.status[{#JAIL}]'
+              tags:
+                - tag: Application
+                  value: Fail2ban
+                - tag: Service
+                  value: '{#JAIL}'
+            - uuid: 7c6a03739ce64386b1a4ba8e242f0bb2
+              name: 'Fail2ban {#JAIL}: failed logins (total)'
+              type: DEPENDENT
+              key: 'fail2ban.filter.total_failed[{#JAIL}]'
+              delay: '0'
+              history: 7d
+              preprocessing:
+                - type: REGEX
+                  parameters:
+                    - 'Total failed:\s+(\d+)'
+                    - \1
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: 'fail2ban.status[{#JAIL}]'
+              tags:
+                - tag: Application
+                  value: Fail2ban
+                - tag: Service
+                  value: '{#JAIL}'
+              trigger_prototypes:
+                - uuid: 369fdc688b8f40cab3033b4ac99808fb
+                  expression: |
+                    last(/Fail2ban by Zabbix agent active/fail2ban.filter.total_failed[{#JAIL}]) -
+                    first(/Fail2ban by Zabbix agent active/fail2ban.filter.total_failed[{#JAIL}],{$SPIKE.IN.FAILED.LOGINS_TIME}) > {$SPIKE.IN.FAILED.LOGINS:"{#JAIL}"}
+                  name: 'Fail2ban {#JAIL}: spike in failed logins (> {$SPIKE.IN.FAILED.LOGINS:"{#JAIL}"})'
+                  priority: HIGH
+            - uuid: bc81f4ba2c194e16903045aa75b510b3
+              name: 'Fail2ban {#JAIL} status'
+              type: ZABBIX_ACTIVE
+              key: 'fail2ban.status[{#JAIL}]'
+              history: '0'
+              value_type: TEXT
+              trends: '0'
+              tags:
+                - tag: Application
+                  value: Fail2ban
+                - tag: RAW
+                - tag: Service
+                  value: '{#JAIL}'
+          graph_prototypes:
+            - uuid: 41cf782801c64d57afa62a0f1379ac34
+              name: 'Count of banned IPs on jail {#JAIL}'
+              ymin_type_1: FIXED
+              graph_items:
+                - color: FF0000
+                  item:
+                    host: 'Fail2ban by Zabbix agent active'
+                    key: 'fail2ban.actions.curr_banned[{#JAIL}]'
+                - sortorder: '1'
+                  color: FFBF00
+                  calc_fnc: ALL
+                  item:
+                    host: 'Fail2ban by Zabbix agent active'
+                    key: 'fail2ban.filter.curr_failed[{#JAIL}]'
+      macros:
+        - macro: '{$CURRENTLY.BANNED.IPS.WARN}'
+          value: '5'
+          description: 'Warning threshold: trigger when current banned IPs exceed this number. Override per jail with context, e.g. {$CURRENTLY.BANNED.IPS.WARN:nginx-botsearch}'
+        - macro: '{$CURRENTLY.BANNED.IPS.EXCEEDS}'
+          value: '100'
+          description: 'High threshold: trigger when current banned IPs exceed this number. Override per jail with context, e.g. {$CURRENTLY.BANNED.IPS.EXCEEDS:nginx-botsearch}'
+        - macro: '{$FAIL2BAN.MATCHES}'
+          value: '.*'
+          description: 'Regex: jails to include in discovery (default = all)'
+        - macro: '{$FAIL2BAN.NOT_MATCHES}'
+          value: TEST|TEST2
+          description: 'Regex: jails to exclude from discovery'
+        - macro: '{$SPIKE.IN.FAILED.LOGINS}'
+          value: '10'
+          description: 'Threshold: number of new failed logins within {$SPIKE.IN.FAILED.LOGINS_TIME}. Override per jail with context, e.g. {$SPIKE.IN.FAILED.LOGINS:sshd}'
+        - macro: '{$SPIKE.IN.FAILED.LOGINS_TIME}'
+          value: 5m
+          description: 'Time window used in spike trigger (e.g. 5m, 10m)'
+      dashboards:
+        - uuid: 8d0b4029c9474c119b78ad22b6424585
+          name: Fail2ban
+          pages:
+            - widgets:
+                - type: item
+                  name: 'Fail2ban service'
+                  width: '14'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Fail2ban by Zabbix agent active'
+                        key: 'proc.num[,,,fail2ban]'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: FF0000
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: thresholds.1.color
+                      value: 43A047
+                    - type: STRING
+                      name: thresholds.1.threshold
+                      value: '1'
+                - type: itemnavigator
+                  name: 'Jail navigator'
+                  'y': '2'
+                  width: '14'
+                  height: '10'
+                  fields:
+                    - type: INTEGER
+                      name: group_by.0.attribute
+                      value: '3'
+                    - type: STRING
+                      name: group_by.0.tag_name
+                      value: Service
+                    - type: INTEGER
+                      name: item_tags.0.operator
+                      value: '1'
+                    - type: STRING
+                      name: item_tags.0.tag
+                      value: Application
+                    - type: STRING
+                      name: item_tags.0.value
+                      value: Fail2ban
+                    - type: INTEGER
+                      name: item_tags.1.operator
+                      value: '5'
+                    - type: STRING
+                      name: item_tags.1.tag
+                      value: RAW
+                    - type: STRING
+                      name: item_tags.1.value
+                      value: ''
+                    - type: STRING
+                      name: reference
+                      value: FLIDJ
+                - type: svggraph
+                  name: 'Selected item'
+                  x: '14'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color.0
+                      value: FF465C
+                    - type: INTEGER
+                      name: ds.0.dataset_type
+                      value: '0'
+                    - type: STRING
+                      name: ds.0.itemids.0._reference
+                      value: FLIDJ._itemid
+                    - type: INTEGER
+                      name: ds.0.missingdatafunc
+                      value: '3'
+                    - type: STRING
+                      name: lefty_min
+                      value: '0'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: FTXDT
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: piechart
+                  name: 'Banned IPs by jail'
+                  x: '50'
+                  width: '22'
+                  height: '6'
+                  fields:
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: draw_type
+                      value: '1'
+                    - type: STRING
+                      name: ds.0.color
+                      value: FF465C
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: '*banned IPs (count)'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_value
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: PBANJ
+                    - type: INTEGER
+                      name: total_show
+                      value: '1'
+                    - type: INTEGER
+                      name: value_bold
+                      value: '1'
+                - type: honeycomb
+                  name: 'Blocked IPs'
+                  x: '14'
+                  'y': '6'
+                  width: '29'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: items.0
+                      value: '*banned IPs (count)'
+                    - type: STRING
+                      name: primary_label
+                      value: '{{ITEM.NAME}.regsub("Fail2ban\s+(.*)\:\s+banned IPs \(count\)", \1)}'
+                    - type: STRING
+                      name: reference
+                      value: AOZHT
+                    - type: INTEGER
+                      name: secondary_label_decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: 43A047
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: thresholds.1.color
+                      value: FFD54F
+                    - type: STRING
+                      name: thresholds.1.threshold
+                      value: '5'
+                    - type: STRING
+                      name: thresholds.2.color
+                      value: FF0000
+                    - type: STRING
+                      name: thresholds.2.threshold
+                      value: '10'
+                - type: honeycomb
+                  name: 'Failed logins'
+                  x: '43'
+                  'y': '6'
+                  width: '29'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: items.0
+                      value: '*login attempts currently failed'
+                    - type: STRING
+                      name: primary_label
+                      value: '{{ITEM.NAME}.regsub("Fail2ban\s+(.*)\:\s+login attempts", \1)}'
+                    - type: STRING
+                      name: reference
+                      value: HFAIL
+                    - type: INTEGER
+                      name: secondary_label_decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: thresholds.0.color
+                      value: 43A047
+                    - type: STRING
+                      name: thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: thresholds.1.color
+                      value: FFD54F
+                    - type: STRING
+                      name: thresholds.1.threshold
+                      value: '5'
+                    - type: STRING
+                      name: thresholds.2.color
+                      value: FF0000
+                    - type: STRING
+                      name: thresholds.2.threshold
+                      value: '20'
+      valuemaps:
+        - uuid: 48e1e890bf804416884aa494e2a825de
+          name: 'Service state'
+          mappings:
+            - value: '0'
+              newvalue: Down
+            - value: '1'
+              newvalue: Up
