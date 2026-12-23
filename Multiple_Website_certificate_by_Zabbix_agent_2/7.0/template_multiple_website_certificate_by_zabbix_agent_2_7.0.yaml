@@ -1,0 +1,1290 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 612cd71d525444e8a35d3ec35f6272ee
+      name: Templates/initMAX
+  host_groups:
+    - uuid: 2deb24a1c5f0458e845a10af1fe44f99
+      name: Certificates
+  templates:
+    - uuid: 8232529abcb644f1a5ef01c5bc3daf90
+      template: 'Multiple Website certificate by Zabbix agent 2'
+      name: 'Multiple Website certificate by Zabbix agent 2'
+      description: |
+        Based on original Zabbix template "Website certificate by Zabbix agent 2"
+        
+        This template monitors TLS/SSL certificates across multiple websites simultaneously.
+        
+        DEPLOYMENT OPTIONS:
+        1. Item Discovery Mode (Default): Template automatically creates items to monitor all certificates on the host where the template is applied. This is the default setting.
+        2. Host Discovery Mode: Optionally, you can activate discovery of virtual hosts, where a separate virtual host is created for each certificate. Individual monitoring checks are then attached to these virtual hosts to monitor the respective certificates.
+        
+        Note: Switching between these modes is done in the template settings.
+        
+        CONFIGURATION:
+        Set {$CERT.ARRAY} macro with your certificate targets using format:
+        (<hostname1>:<port1>:<ip1>),(<hostname2>:<port2>:<ip2>),(<hostname3>)
+        
+        - Hostname: Required, FQDN of the website (e.g., example.com)
+        - Port: Optional, defaults to {$CERT.DEFAULT.PORT} (443) if omitted
+        - IP: Optional, allows checking certificates on specific IP addresses
+        
+        ALERTS:
+        - Warning trigger: Certificate expires within {$CERT.EXPIRY.WARN} days (default: 30)
+        - Critical trigger: Certificate expires within {$CERT.EXPIRY.HIGH} days (default: 7)
+        
+        COLLECTED METRICS:
+        - Certificate issuer
+        - Certificate subject
+        - Certificate validity period
+        - Days until certificate expiration
+        - Certificate validation status
+        
+        More of our templates can be found on
+        https://git.initmax.cz/initMAX-Public/zabbix-templates
+        
+        Developed by initMAX s.r.o.
+        https://www.initmax.com
+      vendor:
+        name: initMAX s.r.o.
+        version: 7.0-4
+      groups:
+        - name: Templates/initMAX
+      items:
+        - uuid: 30dd8fdd3ad545c59b037dee02aaeed3
+          name: 'Count of monitored certificates'
+          type: DEPENDENT
+          key: multiple.cert.count
+          delay: '0'
+          history: 10d
+          trends: '0'
+          units: '!certs'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - 'return value.split('','').length'
+          master_item:
+            key: multiple.cert.list
+          tags:
+            - tag: component
+              value: cert
+        - uuid: 243f1e5524bf4383978ad65a6155c5f1
+          name: 'List of monitored certificates'
+          type: SCRIPT
+          key: multiple.cert.list
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          params: |
+            params = JSON.parse(value)
+            
+            return params.cert_array;
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 15m
+          parameters:
+            - name: cert_array
+              value: '{$CERT.ARRAY}'
+          tags:
+            - tag: component
+              value: raw
+      discovery_rules:
+        - uuid: a62af111cc5941f89f031629cccfc09b
+          name: 'Multiple cert host discovery'
+          type: DEPENDENT
+          key: multiple.cert.host.discovery
+          status: DISABLED
+          lifetime: 1d
+          host_prototypes:
+            - uuid: b343104330734897a6e5071d9e941825
+              host: 'cert_{#DISPLAYNAME}'
+              name: 'Cert "{#DISPLAYNAME}"'
+              inventory_mode: AUTOMATIC
+              group_links:
+                - group:
+                    name: Certificates
+              templates:
+                - name: 'Multiple Website certificate by Zabbix agent 2 - Host monitoring'
+              macros:
+                - macro: '{$CERT.EXPIRY.HIGH}'
+                  value: '{#CERT.EXPIRY.HIGH}'
+                  description: 'High severity threshold: days left until the certificate expires.'
+                - macro: '{$CERT.EXPIRY.WARN}'
+                  value: '{#CERT.EXPIRY.WARN}'
+                  description: 'Warning threshold: days left until the certificate expires.'
+                - macro: '{$CERT.WEBSITE.HOSTNAME}'
+                  value: '{#HOSTNAME}'
+                - macro: '{$CERT.WEBSITE.IP}'
+                  value: '{#IP}'
+                - macro: '{$CERT.WEBSITE.PORT}'
+                  value: '{#PORT}'
+          master_item:
+            key: multiple.cert.list
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  // Cert LLD: CSV input to discovery JSON using macro-based default port
+                  const CLogger = function(serviceName) {
+                      this.serviceName = serviceName;
+                      this.INFO = 4;
+                      this.WARN = 3;
+                      this.ERROR = 2;
+                  
+                      this.log = function(level, msg) {
+                          Zabbix.log(level, '[' + this.serviceName + '] ' + msg);
+                      };
+                  };
+                  
+                  var log = new CLogger('CertDiscovery');
+                  
+                  // Zabbix expands the default port macro before the script runs; anything but a number falls back to 443.
+                  var defaultPort = '{$CERT.DEFAULT.PORT}';
+                  if (!/^[0-9]+$/.test(defaultPort)) {
+                      log.log(log.WARN, 'The default port is not a number, using 443');
+                      defaultPort = '443';
+                  }
+                  
+                  // Remove brackets and split list
+                  var cleaned = value.replace(/[()]/g, '');
+                  log.log(log.INFO, 'Cleaned input: ' + cleaned);
+                  
+                  var entries = cleaned.split(',');
+                  var result = [];
+                  
+                  for (var i = 0; i < entries.length; i++) {
+                      var parts = entries[i].split(':').map(function(s) { return s.trim(); });
+                  
+                      var hostname = parts[0];
+                      var port = parts[1] || defaultPort;
+                      var ip = parts[2] || '';
+                  
+                      // Skip and log error if both hostname and IP are missing
+                      if (!hostname && !ip) {
+                          log.log(log.ERROR, 'Invalid entry at index ' + i + ': Missing both hostname and IP');
+                          continue;
+                      }
+                  
+                      var display = hostname ? hostname : ip;
+                      if (port) {
+                          display += '_' + port;
+                      }
+                  
+                      result.push({
+                          "{#HOSTNAME}": hostname,
+                          "{#PORT}": port,
+                          "{#IP}": ip,
+                          "{#DISPLAYNAME}": display,
+                          "{#CERT.EXPIRY.WARN}": "{$CERT.EXPIRY.WARN}",
+                          "{#CERT.EXPIRY.HIGH}": "{$CERT.EXPIRY.HIGH}"
+                      });
+                  }
+                  
+                  var output = JSON.stringify(result);
+                  log.log(log.INFO, 'Generated output: ' + output);
+                  
+                  return output;
+        - uuid: 5fb29368af164843af071e8b29ea459f
+          name: 'Multiple cert item discovery'
+          type: DEPENDENT
+          key: multiple.cert.item.discovery
+          lifetime: 1d
+          item_prototypes:
+            - uuid: 35c04652b18440f096c78ca736517cc1
+              name: 'Cert {#DISPLAYNAME}: Subject alternative name'
+              type: DEPENDENT
+              key: 'cert.alternative_names[{#DISPLAYNAME}]'
+              delay: '0'
+              history: 7d
+              value_type: TEXT
+              trends: '0'
+              description: 'The subject alternative name extension allows identities to be bound to the subject of the certificate.  These identities may be included in addition to or in place of the identity in the subject field of the certificate.  Defined options include an Internet electronic mail address, a DNS name, an IP address, and a Uniform Resource Identifier (URI).'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.x509.alternative_names
+              master_item:
+                key: 'web.certificate.get[{#HOSTNAME},{#PORT},{#IP}]'
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+            - uuid: ebf3e49be48c470c8ee1d0c3fd9aa825
+              name: 'Cert {#DISPLAYNAME}: Days to expire'
+              type: CALCULATED
+              key: 'cert.expire.timer[{#DISPLAYNAME}]'
+              delay: 15m
+              history: 7d
+              trends: '0'
+              units: '!days'
+              params: 'round((last(//cert.not_after[{#DISPLAYNAME}]) - now()) / 86400, 0)'
+              preprocessing:
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1d
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+              trigger_prototypes:
+                - uuid: 1a069d3e144f424b9fcc5c9d8a5de016
+                  expression: 'last(/Multiple Website certificate by Zabbix agent 2/cert.expire.timer[{#DISPLAYNAME}]) <= 0'
+                  name: 'Cert {#DISPLAYNAME}: Certificate expired'
+                  opdata: '{ITEM.LASTVALUE}'
+                  priority: HIGH
+                  description: 'The certificate has expired and clients no longer trust the website. Renew and install the certificate.'
+                  tags:
+                    - tag: scope
+                      value: notice
+                - uuid: 6c8997d2dd4f431492486a6d1d40d8a4
+                  expression: 'last(/Multiple Website certificate by Zabbix agent 2/cert.expire.timer[{#DISPLAYNAME}]) <= {$CERT.EXPIRY.HIGH}'
+                  name: 'Cert {#DISPLAYNAME}: SSL certificate expires very soon'
+                  event_name: 'Cert {#DISPLAYNAME}: SSL certificate expires in {ITEM.VALUE} days'
+                  opdata: '{ITEM.LASTVALUE}'
+                  priority: HIGH
+                  description: 'The certificate expires within {$CERT.EXPIRY.HIGH} days. Renew it before it becomes untrusted.'
+                  dependencies:
+                    - name: 'Cert {#DISPLAYNAME}: Certificate expired'
+                      expression: 'last(/Multiple Website certificate by Zabbix agent 2/cert.expire.timer[{#DISPLAYNAME}]) <= 0'
+                  tags:
+                    - tag: scope
+                      value: notice
+                - uuid: 5c7d7fc2acf145b589058b5e5117d845
+                  expression: 'last(/Multiple Website certificate by Zabbix agent 2/cert.expire.timer[{#DISPLAYNAME}]) <= {$CERT.EXPIRY.WARN}'
+                  name: 'Cert {#DISPLAYNAME}: SSL certificate expires soon'
+                  event_name: 'Cert {#DISPLAYNAME}: SSL certificate expires in {ITEM.VALUE} days'
+                  opdata: '{ITEM.LASTVALUE}'
+                  priority: WARNING
+                  description: 'The certificate expires within {$CERT.EXPIRY.WARN} days. Renew it before it becomes untrusted.'
+                  manual_close: 'YES'
+                  dependencies:
+                    - name: 'Cert {#DISPLAYNAME}: Certificate expired'
+                      expression: 'last(/Multiple Website certificate by Zabbix agent 2/cert.expire.timer[{#DISPLAYNAME}]) <= 0'
+                    - name: 'Cert {#DISPLAYNAME}: SSL certificate expires very soon'
+                      expression: 'last(/Multiple Website certificate by Zabbix agent 2/cert.expire.timer[{#DISPLAYNAME}]) <= {$CERT.EXPIRY.HIGH}'
+                  tags:
+                    - tag: scope
+                      value: notice
+            - uuid: 0b5a9220b87a4ab2ac6913438601aee0
+              name: 'Cert {#DISPLAYNAME}: Issuer name'
+              type: DEPENDENT
+              key: 'cert.issuer.name[{#DISPLAYNAME}]'
+              delay: '0'
+              history: 7d
+              value_type: TEXT
+              trends: '0'
+              description: 'The field identifies the entity that has signed and issued the certificate.'
+              preprocessing:
+                - type: REGEX
+                  parameters:
+                    - 'O=([^,]+)'
+                    - \1
+              master_item:
+                key: 'cert.issuer[{#DISPLAYNAME}]'
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+            - uuid: 9f312eca0997406cb77d7eb920492b7c
+              name: 'Cert {#DISPLAYNAME}: Issuer'
+              type: DEPENDENT
+              key: 'cert.issuer[{#DISPLAYNAME}]'
+              delay: '0'
+              history: 7d
+              value_type: TEXT
+              trends: '0'
+              description: 'The field identifies the entity that has signed and issued the certificate.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.x509.issuer
+              master_item:
+                key: 'web.certificate.get[{#HOSTNAME},{#PORT},{#IP}]'
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+            - uuid: f57004e360e7488bbbadc7d964e49d99
+              name: 'Cert {#DISPLAYNAME}: Lifespan, in %'
+              type: CALCULATED
+              key: 'cert.lifespan[{#DISPLAYNAME}]'
+              delay: 15m
+              history: 7d
+              trends: '0'
+              units: '%'
+              params: '((now()-last(//cert.not_before[{#DISPLAYNAME}]))/(last(//cert.not_after[{#DISPLAYNAME}])-last(//cert.not_before[{#DISPLAYNAME}])))*100'
+              preprocessing:
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1d
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+            - uuid: c8e685be0071485a9cf3674ac2808ee2
+              name: 'Cert {#DISPLAYNAME}: Last validation status'
+              type: DEPENDENT
+              key: 'cert.message[{#DISPLAYNAME}]'
+              delay: '0'
+              history: 7d
+              value_type: TEXT
+              trends: '0'
+              description: 'Last check result message.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.result.message
+              master_item:
+                key: 'web.certificate.get[{#HOSTNAME},{#PORT},{#IP}]'
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+            - uuid: 17e1f2885c0e4d63838710769e4ffc27
+              name: 'Cert {#DISPLAYNAME}: Expires on'
+              type: DEPENDENT
+              key: 'cert.not_after[{#DISPLAYNAME}]'
+              delay: '0'
+              history: 7d
+              trends: '0'
+              units: unixtime
+              description: 'The date on which the certificate validity period ends.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.x509.not_after.timestamp
+              master_item:
+                key: 'web.certificate.get[{#HOSTNAME},{#PORT},{#IP}]'
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+            - uuid: 6a095f2ca1844cce9d777b3a884ad592
+              name: 'Cert {#DISPLAYNAME}: Valid from'
+              type: DEPENDENT
+              key: 'cert.not_before[{#DISPLAYNAME}]'
+              delay: '0'
+              history: 7d
+              trends: '0'
+              units: unixtime
+              description: 'The date on which the certificate validity period begins.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.x509.not_before.timestamp
+              master_item:
+                key: 'web.certificate.get[{#HOSTNAME},{#PORT},{#IP}]'
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+            - uuid: 8cbb86c54ee74bf49a17fbf17b24cb7f
+              name: 'Cert {#DISPLAYNAME}: Public key algorithm'
+              type: DEPENDENT
+              key: 'cert.public_key_algorithm[{#DISPLAYNAME}]'
+              delay: '0'
+              history: 7d
+              value_type: CHAR
+              trends: '0'
+              description: 'The digital signature algorithm is used to verify the signature of a certificate.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.x509.public_key_algorithm
+              master_item:
+                key: 'web.certificate.get[{#HOSTNAME},{#PORT},{#IP}]'
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+            - uuid: 9ee278dd284a40aebd09cbe8f4d018df
+              name: 'Cert {#DISPLAYNAME}: Serial number'
+              type: DEPENDENT
+              key: 'cert.serial_number[{#DISPLAYNAME}]'
+              delay: '0'
+              history: 7d
+              value_type: CHAR
+              trends: '0'
+              description: 'The serial number is a positive integer assigned by the CA to each certificate. It is unique for each certificate issued by a given CA. Non-conforming CAs may issue certificates with serial numbers that are negative or zero.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.x509.serial_number
+              master_item:
+                key: 'web.certificate.get[{#HOSTNAME},{#PORT},{#IP}]'
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+            - uuid: d0243f70b08a45788471cb857dc55af2
+              name: 'Cert {#DISPLAYNAME}: Fingerprint'
+              type: DEPENDENT
+              key: 'cert.sha1_fingerprint[{#DISPLAYNAME}]'
+              delay: '0'
+              history: 7d
+              value_type: CHAR
+              trends: '0'
+              description: 'The Certificate Signature (SHA1 Fingerprint or Thumbprint) is the hash of the entire certificate in DER form.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.sha1_fingerprint
+              master_item:
+                key: 'web.certificate.get[{#HOSTNAME},{#PORT},{#IP}]'
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+              trigger_prototypes:
+                - uuid: 338b145d0d334b549892cb170bde59db
+                  expression: 'last(/Multiple Website certificate by Zabbix agent 2/cert.sha1_fingerprint[{#DISPLAYNAME}]) <> last(/Multiple Website certificate by Zabbix agent 2/cert.sha1_fingerprint[{#DISPLAYNAME}],#2)'
+                  name: 'Cert {#DISPLAYNAME}: Fingerprint has changed'
+                  event_name: 'Cert {#DISPLAYNAME}: Fingerprint has changed (new version: {ITEM.VALUE})'
+                  opdata: '{ITEM.VALUE}'
+                  priority: INFO
+                  description: |
+                    The SSL certificate fingerprint has changed. If you did not update the certificate, it may mean your certificate has been hacked. Acknowledge to close the problem manually.
+                    There could be multiple valid certificates on some installations. In this case, the trigger will have a false positive. You can ignore it or disable the trigger.
+                  manual_close: 'YES'
+                  tags:
+                    - tag: scope
+                      value: notice
+            - uuid: e9d3efece864445b8c33cf429d7f1979
+              name: 'Cert {#DISPLAYNAME}: Signature algorithm'
+              type: DEPENDENT
+              key: 'cert.signature_algorithm[{#DISPLAYNAME}]'
+              delay: '0'
+              history: 7d
+              value_type: CHAR
+              trends: '0'
+              description: 'The algorithm identifier for the algorithm used by the CA to sign the certificate.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.x509.signature_algorithm
+              master_item:
+                key: 'web.certificate.get[{#HOSTNAME},{#PORT},{#IP}]'
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+            - uuid: de681771550a42199385c86f8a991ef7
+              name: 'Cert {#DISPLAYNAME}: Subject'
+              type: DEPENDENT
+              key: 'cert.subject[{#DISPLAYNAME}]'
+              delay: '0'
+              history: 7d
+              value_type: TEXT
+              trends: '0'
+              description: 'The field identifies the entity associated with the public key stored in the subject public key field.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.x509.subject
+              master_item:
+                key: 'web.certificate.get[{#HOSTNAME},{#PORT},{#IP}]'
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+            - uuid: e3a49768e61d43c7bc26007c480a9e2a
+              name: 'Cert {#DISPLAYNAME}: Validation result'
+              type: DEPENDENT
+              key: 'cert.validation[{#DISPLAYNAME}]'
+              delay: '0'
+              history: 7d
+              trends: '0'
+              description: 'The certificate validation result. Possible values: valid/invalid/valid-but-self-signed'
+              valuemap:
+                name: 'Cert validity'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.result.value
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      if (value === "valid") {
+                          return 1;
+                        } else if (value === "valid-but-self-signed") {
+                          return 2;
+                        } else if (value === "invalid") {
+                          return 0;
+                        } else {
+                          return -1;
+                        }
+              master_item:
+                key: 'web.certificate.get[{#HOSTNAME},{#PORT},{#IP}]'
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+              trigger_prototypes:
+                - uuid: 8ba08f6d512248ba846041f7acf5c998
+                  expression: 'last(/Multiple Website certificate by Zabbix agent 2/cert.validation[{#DISPLAYNAME}])=0'
+                  name: 'Cert {#DISPLAYNAME}: SSL certificate is invalid'
+                  opdata: '{ITEM.VALUE}'
+                  priority: HIGH
+                  description: 'SSL certificate has expired or it is issued for another domain.'
+                  tags:
+                    - tag: scope
+                      value: security
+                - uuid: 1cc1bce3186d4eb1809c53306dcac498
+                  expression: 'nodata(/Multiple Website certificate by Zabbix agent 2/cert.validation[{#DISPLAYNAME}],2h)=1'
+                  name: 'Cert {#DISPLAYNAME}: Failed to fetch the certificate (or no data for 2h)'
+                  priority: WARNING
+                  description: 'web.certificate.get has returned nothing for 2 hours. Usual causes: the site does not answer on the port from this host, DNS does not resolve the name, or the agent is not Zabbix agent 2.'
+                  tags:
+                    - tag: scope
+                      value: availability
+            - uuid: 87da7e3d15f6459d938452b7160d9fbd
+              name: 'Cert {#DISPLAYNAME}: Version'
+              type: DEPENDENT
+              key: 'cert.version[{#DISPLAYNAME}]'
+              delay: '0'
+              history: 7d
+              value_type: CHAR
+              trends: '0'
+              description: 'The version of the encoded certificate.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.x509.version
+              master_item:
+                key: 'web.certificate.get[{#HOSTNAME},{#PORT},{#IP}]'
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: cert
+            - uuid: 0b655ee53a2f4fb8bdeada7ab6fb5b18
+              name: 'Cert {#DISPLAYNAME}: Get'
+              key: 'web.certificate.get[{#HOSTNAME},{#PORT},{#IP}]'
+              delay: 15m
+              history: '0'
+              value_type: TEXT
+              trends: '0'
+              description: 'Returns the JSON with attributes of a certificate of the requested site.'
+              preprocessing:
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              tags:
+                - tag: certificate
+                  value: '{#DISPLAYNAME}'
+                - tag: component
+                  value: raw
+          master_item:
+            key: multiple.cert.list
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  // Cert LLD: CSV input to discovery JSON using macro-based default port
+                  const CLogger = function(serviceName) {
+                      this.serviceName = serviceName;
+                      this.INFO = 4;
+                      this.WARN = 3;
+                      this.ERROR = 2;
+                  
+                      this.log = function(level, msg) {
+                          Zabbix.log(level, '[' + this.serviceName + '] ' + msg);
+                      };
+                  };
+                  
+                  var log = new CLogger('CertDiscovery');
+                  
+                  // Zabbix expands the default port macro before the script runs; anything but a number falls back to 443.
+                  var defaultPort = '{$CERT.DEFAULT.PORT}';
+                  if (!/^[0-9]+$/.test(defaultPort)) {
+                      log.log(log.WARN, 'The default port is not a number, using 443');
+                      defaultPort = '443';
+                  }
+                  
+                  // Remove brackets and split list
+                  var cleaned = value.replace(/[()]/g, '');
+                  log.log(log.INFO, 'Cleaned input: ' + cleaned);
+                  
+                  var entries = cleaned.split(',');
+                  var result = [];
+                  
+                  for (var i = 0; i < entries.length; i++) {
+                      var parts = entries[i].split(':').map(function(s) { return s.trim(); });
+                  
+                      var hostname = parts[0];
+                      var port = parts[1] || defaultPort;
+                      var ip = parts[2] || '';
+                  
+                      // Skip and log error if both hostname and IP are missing
+                      if (!hostname && !ip) {
+                          log.log(log.ERROR, 'Invalid entry at index ' + i + ': Missing both hostname and IP');
+                          continue;
+                      }
+                  
+                      var display = hostname ? hostname : ip;
+                      if (port) {
+                          display += '_' + port;
+                      }
+                  
+                      result.push({
+                          "{#HOSTNAME}": hostname,
+                          "{#PORT}": port,
+                          "{#IP}": ip,
+                          "{#DISPLAYNAME}": display
+                      });
+                  }
+                  
+                  var output = JSON.stringify(result);
+                  log.log(log.INFO, 'Generated output: ' + output);
+                  
+                  return output;
+      tags:
+        - tag: class
+          value: software
+        - tag: subclass
+          value: security
+        - tag: target
+          value: certificate
+      macros:
+        - macro: '{$CERT.ARRAY}'
+          value: '(<hostname1>:<port1>:<ip1>),(<hostname2>:<port2>:<ip2>)'
+          description: 'Certificate targets as (hostname:port:ip) groups separated by commas; port and IP are optional.'
+        - macro: '{$CERT.DEFAULT.PORT}'
+          value: '443'
+          description: 'Default port if not specified'
+        - macro: '{$CERT.EXPIRY.HIGH}'
+          value: '7'
+          description: 'High severity threshold: days left until the certificate expires.'
+        - macro: '{$CERT.EXPIRY.WARN}'
+          value: '30'
+          description: 'Warning threshold: days left until the certificate expires.'
+      dashboards:
+        - uuid: 7d475a285060408dbac2de95eb425234
+          name: 'Multiple Certificate Items'
+          display_period: '60'
+          auto_start: 'NO'
+          pages:
+            - name: Overview
+              widgets:
+                - type: tophosts
+                  name: Certificates
+                  width: '72'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.data
+                      value: '2'
+                    - type: STRING
+                      name: columns.0.name
+                      value: Host
+                    - type: INTEGER
+                      name: columns.1.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.1.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.1.item
+                      value: 'Count of monitored certificates'
+                    - type: STRING
+                      name: columns.1.name
+                      value: 'Monitored certificates'
+                    - type: STRING
+                      name: reference
+                      value: MWCAA
+                - type: dataover
+                  name: Certificates
+                  'y': '2'
+                  width: '72'
+                  height: '8'
+                  fields:
+                    - type: INTEGER
+                      name: style
+                      value: '1'
+                    - type: INTEGER
+                      name: tags.0.operator
+                      value: '1'
+                    - type: STRING
+                      name: tags.0.tag
+                      value: component
+                    - type: STRING
+                      name: tags.0.value
+                      value: cert
+                    - type: INTEGER
+                      name: tags.1.operator
+                      value: '4'
+                    - type: STRING
+                      name: tags.1.tag
+                      value: certificate
+                    - type: STRING
+                      name: tags.1.value
+                      value: ''
+                - type: problems
+                  name: 'Certificate problems'
+                  'y': '10'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: reference
+                      value: MWCAB
+                    - type: INTEGER
+                      name: show_opdata
+                      value: '1'
+                    - type: INTEGER
+                      name: tags.0.operator
+                      value: '1'
+                    - type: STRING
+                      name: tags.0.tag
+                      value: component
+                    - type: STRING
+                      name: tags.0.value
+                      value: cert
+                - type: svggraph
+                  name: 'Days to expire'
+                  x: '36'
+                  'y': '10'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color
+                      value: 7499FF
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Cert *: Days to expire'
+                    - type: INTEGER
+                      name: ds.0.width
+                      value: '2'
+                    - type: STRING
+                      name: lefty_min
+                      value: '0'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: MWCAC
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+            - name: Certificates
+              widgets:
+                - type: itemnavigator
+                  name: Certificates
+                  width: '24'
+                  height: '12'
+                  fields:
+                    - type: INTEGER
+                      name: group_by.0.attribute
+                      value: '3'
+                    - type: STRING
+                      name: group_by.0.tag_name
+                      value: certificate
+                    - type: STRING
+                      name: items.0
+                      value: 'Cert *: *'
+                    - type: INTEGER
+                      name: item_tags.0.operator
+                      value: '3'
+                    - type: STRING
+                      name: item_tags.0.tag
+                      value: component
+                    - type: STRING
+                      name: item_tags.0.value
+                      value: raw
+                    - type: STRING
+                      name: reference
+                      value: MWCBA
+                    - type: INTEGER
+                      name: show_lines
+                      value: '1000'
+                - type: svggraph
+                  name: 'Selected item over time'
+                  x: '24'
+                  width: '48'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color.0
+                      value: 7499FF
+                    - type: INTEGER
+                      name: ds.0.dataset_type
+                      value: '0'
+                    - type: STRING
+                      name: ds.0.itemids.0._reference
+                      value: MWCBA._itemid
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: MWCBB
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: item
+                  name: 'Selected item'
+                  x: '24'
+                  'y': '8'
+                  width: '48'
+                  height: '4'
+                  fields:
+                    - type: STRING
+                      name: itemid._reference
+                      value: MWCBA._itemid
+      valuemaps:
+        - uuid: 4d2ea96d31894ba18ef5d4e934c61371
+          name: 'Cert validity'
+          mappings:
+            - value: '0'
+              newvalue: invalid
+            - value: '1'
+              newvalue: valid
+            - value: '2'
+              newvalue: valid-but-self-signed
+            - value: '-1'
+              newvalue: unknown
+    - uuid: 60a91a5b522746b193b0161b0460bb48
+      template: 'Multiple Website certificate by Zabbix agent 2 - Host monitoring'
+      name: 'Multiple Website certificate by Zabbix agent 2 - Host monitoring'
+      description: |
+        Based on original Zabbix template "Website certificate by Zabbix agent 2"
+        
+        More of our templates can be found on
+        https://git.initmax.cz/initMAX-Public/zabbix-templates
+        
+        Developed by initMAX s.r.o.
+        https://www.initmax.com
+      vendor:
+        name: initMAX s.r.o.
+        version: 7.0-4
+      groups:
+        - name: Templates/initMAX
+      items:
+        - uuid: edf87f3ee1ca402c9ece70b224d8ab7f
+          name: 'Cert: Subject alternative name'
+          type: DEPENDENT
+          key: cert.alternative_names
+          delay: '0'
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'The subject alternative name extension allows identities to be bound to the subject of the certificate.  These identities may be included in addition to or in place of the identity in the subject field of the certificate.  Defined options include an Internet electronic mail address, a DNS name, an IP address, and a Uniform Resource Identifier (URI).'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.x509.alternative_names
+          master_item:
+            key: 'web.certificate.get[{$CERT.WEBSITE.HOSTNAME},{$CERT.WEBSITE.PORT},{$CERT.WEBSITE.IP}]'
+          tags:
+            - tag: component
+              value: cert
+        - uuid: 9d31bcf5dceb43dea57f21e762c65190
+          name: 'Cert: Days to expire'
+          type: CALCULATED
+          key: cert.expire.timer
+          delay: 15m
+          history: 7d
+          units: '!days'
+          params: 'round((last(//cert.not_after) - now()) / 86400, 0)'
+          tags:
+            - tag: component
+              value: cert
+          triggers:
+            - uuid: 15c95d4a062c48bd8c3cc2fc7aa655da
+              expression: 'last(/Multiple Website certificate by Zabbix agent 2 - Host monitoring/cert.expire.timer) <= 0'
+              name: 'Cert: Certificate expired'
+              opdata: '{ITEM.LASTVALUE}'
+              priority: HIGH
+              description: 'The certificate has expired and clients no longer trust the website. Renew and install the certificate.'
+              tags:
+                - tag: scope
+                  value: notice
+            - uuid: c7ee52bc78264cd19d08d006c9bc3241
+              expression: 'last(/Multiple Website certificate by Zabbix agent 2 - Host monitoring/cert.expire.timer) <= {$CERT.EXPIRY.HIGH}'
+              name: 'Cert: SSL certificate expires very soon'
+              event_name: 'Cert: SSL certificate expires in {ITEM.VALUE} days'
+              opdata: '{ITEM.LASTVALUE}'
+              priority: HIGH
+              description: 'The certificate expires within {$CERT.EXPIRY.HIGH} days. Renew it before it becomes untrusted.'
+              dependencies:
+                - name: 'Cert: Certificate expired'
+                  expression: 'last(/Multiple Website certificate by Zabbix agent 2 - Host monitoring/cert.expire.timer) <= 0'
+              tags:
+                - tag: scope
+                  value: notice
+            - uuid: 470babfc8218441f9b8247d19ec9a443
+              expression: 'last(/Multiple Website certificate by Zabbix agent 2 - Host monitoring/cert.expire.timer) <= {$CERT.EXPIRY.WARN}'
+              name: 'Cert: SSL certificate expires soon'
+              event_name: 'Cert: SSL certificate expires in {ITEM.VALUE} days'
+              opdata: '{ITEM.LASTVALUE}'
+              priority: WARNING
+              description: 'The certificate expires within {$CERT.EXPIRY.WARN} days. Renew it before it becomes untrusted.'
+              manual_close: 'YES'
+              dependencies:
+                - name: 'Cert: Certificate expired'
+                  expression: 'last(/Multiple Website certificate by Zabbix agent 2 - Host monitoring/cert.expire.timer) <= 0'
+                - name: 'Cert: SSL certificate expires very soon'
+                  expression: 'last(/Multiple Website certificate by Zabbix agent 2 - Host monitoring/cert.expire.timer) <= {$CERT.EXPIRY.HIGH}'
+              tags:
+                - tag: scope
+                  value: notice
+        - uuid: 56fb12c10fc14ac0841681c566e379e0
+          name: 'Cert: Issuer'
+          type: DEPENDENT
+          key: cert.issuer
+          delay: '0'
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'The field identifies the entity that has signed and issued the certificate.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.x509.issuer
+          master_item:
+            key: 'web.certificate.get[{$CERT.WEBSITE.HOSTNAME},{$CERT.WEBSITE.PORT},{$CERT.WEBSITE.IP}]'
+          tags:
+            - tag: component
+              value: cert
+        - uuid: b3f1b7043b834bb5b38dde344342a5a0
+          name: 'Cert: Issuer name'
+          type: DEPENDENT
+          key: cert.issuer.name
+          delay: '0'
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          preprocessing:
+            - type: REGEX
+              parameters:
+                - 'O=([^,]+)'
+                - \1
+          master_item:
+            key: cert.issuer
+          tags:
+            - tag: component
+              value: cert
+        - uuid: 2e70728e9dd0483db94a45b1b2f1230f
+          name: 'Cert: Lifespan, in %'
+          type: CALCULATED
+          key: cert.lifespan
+          delay: 15m
+          history: 7d
+          value_type: FLOAT
+          units: '%'
+          params: '((now()-last(//cert.not_before))/(last(//cert.not_after)-last(//cert.not_before)))*100'
+          tags:
+            - tag: component
+              value: cert
+        - uuid: 004f1c55b23946c08d066a1191a6e854
+          name: 'Cert: Last validation status'
+          type: DEPENDENT
+          key: cert.message
+          delay: '0'
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'Last check result message.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.result.message
+          master_item:
+            key: 'web.certificate.get[{$CERT.WEBSITE.HOSTNAME},{$CERT.WEBSITE.PORT},{$CERT.WEBSITE.IP}]'
+          tags:
+            - tag: component
+              value: cert
+        - uuid: c6441a6c9f004e298b685c367a0ebebd
+          name: 'Cert: Name'
+          type: SCRIPT
+          key: cert.name
+          delay: 15m
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          params: |
+            params = JSON.parse(value)
+            parts = [];
+              
+            if (params.hostname) parts.push(params.hostname);
+            if (params.port) parts.push(params.port);
+            if (params.ip) parts.push(params.ip);
+            
+            return parts.join('_');
+          parameters:
+            - name: hostname
+              value: '{$CERT.WEBSITE.HOSTNAME}'
+            - name: ip
+              value: '{$CERT.WEBSITE.IP}'
+            - name: port
+              value: '{$CERT.WEBSITE.PORT}'
+          tags:
+            - tag: component
+              value: cert
+        - uuid: ee6d4991e0584c4c8b7c1f86a9c8de62
+          name: 'Cert: Expires on'
+          type: DEPENDENT
+          key: cert.not_after
+          delay: '0'
+          history: 7d
+          units: unixtime
+          description: 'The date on which the certificate validity period ends.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.x509.not_after.timestamp
+          master_item:
+            key: 'web.certificate.get[{$CERT.WEBSITE.HOSTNAME},{$CERT.WEBSITE.PORT},{$CERT.WEBSITE.IP}]'
+          tags:
+            - tag: component
+              value: cert
+        - uuid: 6cfdd5deffc14fc280be3a66c50e3856
+          name: 'Cert: Valid from'
+          type: DEPENDENT
+          key: cert.not_before
+          delay: '0'
+          history: 7d
+          units: unixtime
+          description: 'The date on which the certificate validity period begins.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.x509.not_before.timestamp
+          master_item:
+            key: 'web.certificate.get[{$CERT.WEBSITE.HOSTNAME},{$CERT.WEBSITE.PORT},{$CERT.WEBSITE.IP}]'
+          tags:
+            - tag: component
+              value: cert
+        - uuid: 577fe74ed29f489086e92aa93cf91eaa
+          name: 'Cert: Public key algorithm'
+          type: DEPENDENT
+          key: cert.public_key_algorithm
+          delay: '0'
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          description: 'The digital signature algorithm is used to verify the signature of a certificate.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.x509.public_key_algorithm
+          master_item:
+            key: 'web.certificate.get[{$CERT.WEBSITE.HOSTNAME},{$CERT.WEBSITE.PORT},{$CERT.WEBSITE.IP}]'
+          tags:
+            - tag: component
+              value: cert
+        - uuid: eaaf8fd0f8e848b297ac1ade76f60060
+          name: 'Cert: Serial number'
+          type: DEPENDENT
+          key: cert.serial_number
+          delay: '0'
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          description: 'The serial number is a positive integer assigned by the CA to each certificate. It is unique for each certificate issued by a given CA. Non-conforming CAs may issue certificates with serial numbers that are negative or zero.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.x509.serial_number
+          master_item:
+            key: 'web.certificate.get[{$CERT.WEBSITE.HOSTNAME},{$CERT.WEBSITE.PORT},{$CERT.WEBSITE.IP}]'
+          tags:
+            - tag: component
+              value: cert
+        - uuid: 0c6dc2da8c094667bd01c530e6b6a854
+          name: 'Cert: Fingerprint'
+          type: DEPENDENT
+          key: cert.sha1_fingerprint
+          delay: '0'
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          description: 'The Certificate Signature (SHA1 Fingerprint or Thumbprint) is the hash of the entire certificate in DER form.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.sha1_fingerprint
+          master_item:
+            key: 'web.certificate.get[{$CERT.WEBSITE.HOSTNAME},{$CERT.WEBSITE.PORT},{$CERT.WEBSITE.IP}]'
+          tags:
+            - tag: component
+              value: cert
+          triggers:
+            - uuid: 4ff11cd912274f028035911a91062da4
+              expression: 'last(/Multiple Website certificate by Zabbix agent 2 - Host monitoring/cert.sha1_fingerprint) <> last(/Multiple Website certificate by Zabbix agent 2 - Host monitoring/cert.sha1_fingerprint,#2)'
+              name: 'Cert: Fingerprint has changed'
+              event_name: 'Cert: Fingerprint has changed (new version: {ITEM.VALUE})'
+              priority: INFO
+              description: |
+                The SSL certificate fingerprint has changed. If you did not update the certificate, it may mean your certificate has been hacked. Acknowledge to close the problem manually.
+                There could be multiple valid certificates on some installations. In this case, the trigger will have a false positive. You can ignore it or disable the trigger.
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: notice
+        - uuid: 4a11e18eecd544c2824a68252334aaf1
+          name: 'Cert: Signature algorithm'
+          type: DEPENDENT
+          key: cert.signature_algorithm
+          delay: '0'
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          description: 'The algorithm identifier for the algorithm used by the CA to sign the certificate.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.x509.signature_algorithm
+          master_item:
+            key: 'web.certificate.get[{$CERT.WEBSITE.HOSTNAME},{$CERT.WEBSITE.PORT},{$CERT.WEBSITE.IP}]'
+          tags:
+            - tag: component
+              value: cert
+        - uuid: dfe9aa302edf42589563c0716808f7e0
+          name: 'Cert: Subject'
+          type: DEPENDENT
+          key: cert.subject
+          delay: '0'
+          history: 7d
+          value_type: TEXT
+          trends: '0'
+          description: 'The field identifies the entity associated with the public key stored in the subject public key field.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.x509.subject
+          master_item:
+            key: 'web.certificate.get[{$CERT.WEBSITE.HOSTNAME},{$CERT.WEBSITE.PORT},{$CERT.WEBSITE.IP}]'
+          tags:
+            - tag: component
+              value: cert
+        - uuid: ff90fa4f04104c15bd259fc5c5d91b40
+          name: 'Cert: Validation result'
+          type: DEPENDENT
+          key: cert.validation
+          delay: '0'
+          history: 7d
+          description: 'The certificate validation result. Possible values: valid/invalid/valid-but-self-signed'
+          valuemap:
+            name: 'Cert validity'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.result.value
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  if (value === "valid") {
+                      return 1;
+                    } else if (value === "valid-but-self-signed") {
+                      return 2;
+                    } else if (value === "invalid") {
+                      return 0;
+                    } else {
+                      return -1;
+                    }
+          master_item:
+            key: 'web.certificate.get[{$CERT.WEBSITE.HOSTNAME},{$CERT.WEBSITE.PORT},{$CERT.WEBSITE.IP}]'
+          tags:
+            - tag: component
+              value: cert
+          triggers:
+            - uuid: 9fc31686bba74eab996446bd88cd490c
+              expression: 'last(/Multiple Website certificate by Zabbix agent 2 - Host monitoring/cert.validation)=0'
+              name: 'Cert: SSL certificate is invalid'
+              priority: HIGH
+              description: 'SSL certificate has expired or it is issued for another domain.'
+              tags:
+                - tag: scope
+                  value: security
+            - uuid: 2e1ada2882c44f1f9aa311599fb00434
+              expression: 'nodata(/Multiple Website certificate by Zabbix agent 2 - Host monitoring/cert.validation,2h)=1'
+              name: 'Cert: Failed to fetch the certificate (or no data for 2h)'
+              priority: WARNING
+              description: 'web.certificate.get has returned nothing for 2 hours. Usual causes: the site does not answer on the port from this host, DNS does not resolve the name, or the agent is not Zabbix agent 2.'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: e5a0408ea4154e15bb677377d0213c40
+          name: 'Cert: Version'
+          type: DEPENDENT
+          key: cert.version
+          delay: '0'
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          description: 'The version of the encoded certificate.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.x509.version
+          master_item:
+            key: 'web.certificate.get[{$CERT.WEBSITE.HOSTNAME},{$CERT.WEBSITE.PORT},{$CERT.WEBSITE.IP}]'
+          tags:
+            - tag: component
+              value: cert
+        - uuid: 934ef6e42e564e14b10f04a1191a5fc0
+          name: 'Cert: Get'
+          key: 'web.certificate.get[{$CERT.WEBSITE.HOSTNAME},{$CERT.WEBSITE.PORT},{$CERT.WEBSITE.IP}]'
+          delay: 15m
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'Returns the JSON with attributes of a certificate of the requested site.'
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          timeout: 5s
+          tags:
+            - tag: component
+              value: raw
+      tags:
+        - tag: class
+          value: software
+        - tag: subclass
+          value: security
+        - tag: target
+          value: certificate
+      macros:
+        - macro: '{$CERT.WEBSITE.HOSTNAME}'
+          description: 'The website DNS name for the connection.'
+        - macro: '{$CERT.WEBSITE.IP}'
+          description: 'The website IP address for the connection.'
+        - macro: '{$CERT.WEBSITE.PORT}'
+          value: '443'
+          description: 'The TLS/SSL port number of the website.'
+      valuemaps:
+        - uuid: e05f97fb91a54cfcbb366ce4fdd78068
+          name: 'Cert validity'
+          mappings:
+            - value: '0'
+              newvalue: invalid
+            - value: '1'
+              newvalue: valid
+            - value: '2'
+              newvalue: valid-but-self-signed
+            - value: '-1'
+              newvalue: unknown

@@ -1,0 +1,983 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 612cd71d525444e8a35d3ec35f6272ee
+      name: Templates/initMAX
+  templates:
+    - uuid: 48d872facff748c6b33c68c1aaf08d24
+      template: 'Zabbix DB tables size on ClickHouse by HTTP'
+      name: 'Zabbix DB tables size on ClickHouse by HTTP'
+      description: |
+        Monitors the size of the tables of a Zabbix database on ClickHouse, the OpenTelemetry and the history tables included, through one query of system.tables over the ClickHouse HTTP interface.
+
+        Every table larger than {$TABLES.SIZE} MB is discovered on its own; all smaller tables are summed into a virtual table "other", so the parts add up to the total. No table name is fixed in the template: whatever tables the database holds are discovered. Every discovered table also reports its uncompressed size, compression ratio, rows and active parts.
+
+        The dashboard shows the total size and its change over 24 hours, the share and the daily growth of every table, the size on disk of every table next to its uncompressed size and compression ratio, and the rows and active parts by table.
+
+        More of our templates can be found on
+        https://git.initmax.cz/initMAX-Public/zabbix-templates
+
+        Developed by initMAX s.r.o.
+        https://www.initmax.com
+      vendor:
+        name: initMAX s.r.o.
+        version: 7.0-0
+      groups:
+        - name: Templates/initMAX
+      items:
+        - uuid: a4fd227421f642d28f663d2054c6027e
+          name: 'Compression ratio'
+          type: DEPENDENT
+          key: clickhouse.zbxdb.tables.compression.ratio
+          delay: '0'
+          value_type: FLOAT
+          description: 'Uncompressed size of all tables together divided by their size on disk.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var onDisk = 0;
+                  var uncompressed = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      var size = parseInt(data[i].size_bytes, 10);
+                      var raw = parseInt(data[i].uncompressed_bytes, 10);
+                      if (!isNaN(size) && !isNaN(raw)) {
+                          onDisk += size;
+                          uncompressed += raw;
+                      }
+                  }
+                  return onDisk > 0 ? (uncompressed / onDisk).toFixed(2) : 0;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: clickhouse.zbxdb.tables.get
+          tags:
+            - tag: component
+              value: tables
+        - uuid: 810cede73be6427a88346b5c2114711a
+          name: 'Number of tables'
+          type: DEPENDENT
+          key: clickhouse.zbxdb.tables.count
+          delay: '0'
+          description: 'Number of tables in the database {$TABLES.CH.DATABASE}, views included.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - 'return JSON.parse(value).length;'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: clickhouse.zbxdb.tables.get
+          tags:
+            - tag: component
+              value: tables
+        - uuid: 44bb6c11548b4357969b89eb1838c0cb
+          name: 'Number of monitored tables'
+          type: DEPENDENT
+          key: clickhouse.zbxdb.tables.count.monitored
+          delay: '0'
+          description: 'Number of tables larger than {$TABLES.SIZE} MB, each discovered as a table of its own.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  return JSON.parse(value).filter(function (table) {
+                      return table.tablename !== 'other';
+                  }).length;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: clickhouse.zbxdb.tables.filtered
+          tags:
+            - tag: component
+              value: tables
+        - uuid: fef727f579f641e4b1f84c39766be5b8
+          name: 'Get monitored tables'
+          type: DEPENDENT
+          key: clickhouse.zbxdb.tables.filtered
+          delay: '0'
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'Tables larger than {$TABLES.SIZE} MB, followed by the virtual table "other" that sums all smaller tables.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var thresholdBytes = {$TABLES.SIZE} * 1024 * 1024;
+                  var fields = ['size_bytes', 'uncompressed_bytes', 'rows', 'parts'];
+
+                  // Tables above the threshold are kept; the rest is summed into "other".
+                  var filteredTables = [];
+                  var other = { tablename: 'other' };
+                  for (var f = 0; f < fields.length; f++) {
+                      other[fields[f]] = 0;
+                  }
+                  for (var i = 0; i < data.length; i++) {
+                      var size = parseInt(data[i].size_bytes, 10);
+                      if (isNaN(size)) {
+                          continue;
+                      }
+                      if (size > thresholdBytes) {
+                          var table = { tablename: data[i].tablename };
+                          for (var k = 0; k < fields.length; k++) {
+                              table[fields[k]] = '' + data[i][fields[k]];
+                          }
+                          filteredTables.push(table);
+                      }
+                      else {
+                          for (var j = 0; j < fields.length; j++) {
+                              var number = parseInt(data[i][fields[j]], 10);
+                              if (!isNaN(number)) {
+                                  other[fields[j]] += number;
+                              }
+                          }
+                      }
+                  }
+
+                  for (var n = 0; n < fields.length; n++) {
+                      other[fields[n]] = '' + other[fields[n]];
+                  }
+                  filteredTables.push(other);
+
+                  return JSON.stringify(filteredTables);
+          master_item:
+            key: clickhouse.zbxdb.tables.get
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 149d2f3ee9c14b189f48799967073b27
+          name: 'Get tables'
+          type: HTTP_AGENT
+          key: clickhouse.zbxdb.tables.get
+          delay: 15m
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          description: 'Size on disk, uncompressed size, rows and active parts of every table of the database {$TABLES.CH.DATABASE}, read from system.tables.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.data
+          url: '{$TABLES.CH.SCHEME}://{$TABLES.CH.HOST}:{$TABLES.CH.PORT}/'
+          query_fields:
+            - name: query
+              value: 'SELECT name AS tablename, ifNull(total_bytes, 0) AS size_bytes, ifNull(total_bytes_uncompressed, 0) AS uncompressed_bytes, ifNull(total_rows, 0) AS rows, ifNull(active_parts, 0) AS parts FROM system.tables WHERE database = ''{$TABLES.CH.DATABASE}'' AND NOT is_temporary ORDER BY size_bytes DESC FORMAT JSON'
+          http_proxy: '{$TABLES.CH.HTTP.PROXY}'
+          headers:
+            - name: X-ClickHouse-User
+              value: '{$TABLES.CH.USER}'
+            - name: X-ClickHouse-Key
+              value: '{$TABLES.CH.PASSWORD}'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: cfb12edc408b483c9b6cbf64d884f6cd
+          name: 'Number of active parts'
+          type: DEPENDENT
+          key: clickhouse.zbxdb.tables.parts.total
+          delay: '0'
+          description: 'Number of active parts of all tables together. It stays level while merges keep up with the inserts.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var total = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      var count = parseInt(data[i].parts, 10);
+                      if (!isNaN(count)) {
+                          total += count;
+                      }
+                  }
+                  return total;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: clickhouse.zbxdb.tables.get
+          tags:
+            - tag: component
+              value: tables
+        - uuid: f4383f34311845be9cd2494a83d77469
+          name: 'Number of rows'
+          type: DEPENDENT
+          key: clickhouse.zbxdb.tables.rows.total
+          delay: '0'
+          description: 'Number of rows of all tables together.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var total = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      var count = parseInt(data[i].rows, 10);
+                      if (!isNaN(count)) {
+                          total += count;
+                      }
+                  }
+                  return total;
+          master_item:
+            key: clickhouse.zbxdb.tables.get
+          tags:
+            - tag: component
+              value: tables
+        - uuid: 97257c8a18a9469b9cf393d94f2ef0e6
+          name: 'Total size of tables'
+          type: DEPENDENT
+          key: clickhouse.zbxdb.tables.size.total
+          delay: '0'
+          units: B
+          description: 'Size on disk of all tables of the database together, that is the compressed data with its marks and indexes.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var total = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      var size = parseInt(data[i].size_bytes, 10);
+                      if (!isNaN(size)) {
+                          total += size;
+                      }
+                  }
+                  return total;
+          master_item:
+            key: clickhouse.zbxdb.tables.get
+          tags:
+            - tag: component
+              value: tables
+          triggers:
+            - uuid: 82c9c5c6e31f4238959e33555a009b52
+              expression: 'nodata(/Zabbix DB tables size on ClickHouse by HTTP/clickhouse.zbxdb.tables.size.total,1h)=1'
+              name: 'Zabbix DB on ClickHouse: Failed to fetch table sizes (or no data for 1h)'
+              priority: WARNING
+              description: |
+                The query of system.tables has returned nothing for an hour. Look at the state of the item "Get tables". Usual causes:
+                - {$TABLES.CH.HOST} or {$TABLES.CH.PORT} is wrong, or a firewall stops the Zabbix server or proxy that monitors the host,
+                - ClickHouse refuses the user {$TABLES.CH.USER} (code 516 AUTHENTICATION_FAILED): a wrong password, or the user may not connect from the address of the Zabbix server or proxy,
+                - the user may not read system.tables.
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 081d5c9692ad41899ccd6efaaf133b21
+          name: 'Total size of tables, change over 24h'
+          type: CALCULATED
+          key: clickhouse.zbxdb.tables.size.total.change
+          delay: 15m
+          value_type: FLOAT
+          units: B
+          params: 'last(//clickhouse.zbxdb.tables.size.total)-first(//clickhouse.zbxdb.tables.size.total,1d)'
+          description: 'How much the total size of tables grew (or shrank) in the last 24 hours. Until the total size has 24 hours of history, the change since its first value.'
+          tags:
+            - tag: component
+              value: tables
+        - uuid: d687b7e104da410f969855a3168168cb
+          name: 'Total size of tables, uncompressed'
+          type: DEPENDENT
+          key: clickhouse.zbxdb.tables.size.total.uncompressed
+          delay: '0'
+          units: B
+          description: 'Size of the data of all tables together before compression.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var total = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      var size = parseInt(data[i].uncompressed_bytes, 10);
+                      if (!isNaN(size)) {
+                          total += size;
+                      }
+                  }
+                  return total;
+          master_item:
+            key: clickhouse.zbxdb.tables.get
+          tags:
+            - tag: component
+              value: tables
+      discovery_rules:
+        - uuid: 9ef732ccdca549e497f6d61eef7bb956
+          name: 'Tables discovery'
+          type: DEPENDENT
+          key: clickhouse.zbxdb.tables.discovery
+          delay: '0'
+          description: 'Discovers the tables larger than {$TABLES.SIZE} MB and the virtual table "other".'
+          item_prototypes:
+            - uuid: 6898f7d8abe24719a403594ea658713b
+              name: 'Table [{#TABLE.NAME}]: Compression ratio'
+              type: DEPENDENT
+              key: 'clickhouse.zbxdb.table.compression.ratio[{#TABLE.NAME}]'
+              delay: '0'
+              value_type: FLOAT
+              description: 'Uncompressed size of the table divided by its size on disk; 0 while the table holds no data.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var table = JSON.parse(value);
+                      var size = parseInt(table.size_bytes, 10);
+                      var raw = parseInt(table.uncompressed_bytes, 10);
+                      return size > 0 && !isNaN(raw) ? (raw / size).toFixed(2) : 0;
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: clickhouse.zbxdb.tables.filtered
+              tags:
+                - tag: component
+                  value: compression
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: 3ad555c3fcef482f998d9606a95ffc67
+              name: 'Table [{#TABLE.NAME}]: Number of active parts'
+              type: DEPENDENT
+              key: 'clickhouse.zbxdb.table.parts[{#TABLE.NAME}]'
+              delay: '0'
+              description: 'Number of active parts of the table. It stays level while merges keep up with the inserts.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].parts.first()'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: clickhouse.zbxdb.tables.filtered
+              tags:
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: 1a2eb6dd89484e098c9ff9814accb4f3
+              name: 'Table [{#TABLE.NAME}]: Number of rows'
+              type: DEPENDENT
+              key: 'clickhouse.zbxdb.table.rows[{#TABLE.NAME}]'
+              delay: '0'
+              description: 'Number of rows of the table.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].rows.first()'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: clickhouse.zbxdb.tables.filtered
+              tags:
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: e9b7eec5a5b2470d920f3c5740312379
+              name: 'Table [{#TABLE.NAME}]: Size, change over 24h'
+              type: CALCULATED
+              key: 'clickhouse.zbxdb.table.size.change[{#TABLE.NAME}]'
+              delay: 15m
+              value_type: FLOAT
+              units: B
+              params: 'last(//clickhouse.zbxdb.table.size[{#TABLE.NAME}])-first(//clickhouse.zbxdb.table.size[{#TABLE.NAME}],1d)'
+              description: 'How much the table grew (or shrank) in the last 24 hours. Until the size has 24 hours of history, the change since its first value.'
+              tags:
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: ccfd9addf53e484cb115829efbc03173
+              name: 'Table [{#TABLE.NAME}]: Size, uncompressed'
+              type: DEPENDENT
+              key: 'clickhouse.zbxdb.table.size.uncompressed[{#TABLE.NAME}]'
+              delay: '0'
+              units: B
+              description: 'Size of the data of the table before compression.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].uncompressed_bytes.first()'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: clickhouse.zbxdb.tables.filtered
+              tags:
+                - tag: component
+                  value: compression
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: 02b05a39c0e24f8985cd7ead65760d52
+              name: 'Table [{#TABLE.NAME}]: Size'
+              type: DEPENDENT
+              key: 'clickhouse.zbxdb.table.size[{#TABLE.NAME}]'
+              delay: '0'
+              units: B
+              description: 'Size on disk of the table, that is the compressed data with its marks and indexes.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].size_bytes.first()'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: clickhouse.zbxdb.tables.filtered
+              tags:
+                - tag: component
+                  value: compression
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+          master_item:
+            key: clickhouse.zbxdb.tables.filtered
+          lld_macro_paths:
+            - lld_macro: '{#TABLE.NAME}'
+              path: $.tablename
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+      tags:
+        - tag: class
+          value: database
+        - tag: target
+          value: clickhouse
+        - tag: target
+          value: zabbix
+      macros:
+        - macro: '{$TABLES.CH.DATABASE}'
+          value: zabbix
+          description: 'Name of the Zabbix database in ClickHouse.'
+        - macro: '{$TABLES.CH.HOST}'
+          description: 'Address of the ClickHouse server, as the Zabbix server or proxy that monitors the host reaches it.'
+        - macro: '{$TABLES.CH.HTTP.PROXY}'
+          description: 'HTTP proxy for the requests to ClickHouse; empty for none.'
+        - macro: '{$TABLES.CH.PASSWORD}'
+          type: SECRET_TEXT
+          description: 'Password of the ClickHouse user.'
+        - macro: '{$TABLES.CH.PORT}'
+          value: '8123'
+          description: 'Port of the ClickHouse HTTP interface.'
+        - macro: '{$TABLES.CH.SCHEME}'
+          value: http
+          description: 'Scheme of the ClickHouse HTTP interface: http or https.'
+        - macro: '{$TABLES.CH.USER}'
+          description: 'ClickHouse user that may read system.tables from the address of the Zabbix server or proxy.'
+        - macro: '{$TABLES.SIZE}'
+          value: '0'
+          description: 'Size in MB above which a table is discovered on its own; smaller tables are summed into "other". 0 discovers every table that holds data.'
+      dashboards:
+        - uuid: 2dd1a20a47254426aa3b901302b0264d
+          name: 'Zabbix DB tables size on ClickHouse'
+          auto_start: 'NO'
+          pages:
+            - name: Overview
+              widgets:
+                - type: item
+                  name: 'Total size of tables'
+                  width: '18'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on ClickHouse by HTTP'
+                        key: clickhouse.zbxdb.tables.size.total
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                - type: piechart
+                  name: 'Share of total size'
+                  'y': '2'
+                  width: '24'
+                  height: '8'
+                  fields:
+                    - type: INTEGER
+                      name: draw_type
+                      value: '1'
+                    - type: STRING
+                      name: ds.0.color
+                      value: 7499FF
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Table [*]: Size'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '8'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_value
+                      value: '1'
+                    - type: INTEGER
+                      name: merge
+                      value: '1'
+                    - type: INTEGER
+                      name: merge_percent
+                      value: '3'
+                    - type: INTEGER
+                      name: total_show
+                      value: '1'
+                    - type: STRING
+                      name: units
+                      value: B
+                    - type: INTEGER
+                      name: units_show
+                      value: '1'
+                    - type: INTEGER
+                      name: value_bold
+                      value: '1'
+                - type: dataover
+                  name: Tables
+                  'y': '10'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: INTEGER
+                      name: style
+                      value: '1'
+                    - type: INTEGER
+                      name: tags.0.operator
+                      value: '1'
+                    - type: STRING
+                      name: tags.0.tag
+                      value: component
+                    - type: STRING
+                      name: tags.0.value
+                      value: tables
+                    - type: INTEGER
+                      name: tags.1.operator
+                      value: '4'
+                    - type: STRING
+                      name: tags.1.tag
+                      value: table
+                    - type: STRING
+                      name: tags.1.value
+                      value: ''
+                - type: item
+                  name: 'Change over 24h'
+                  x: '18'
+                  width: '18'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on ClickHouse by HTTP'
+                        key: clickhouse.zbxdb.tables.size.total.change
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                - type: svggraph
+                  name: 'Size by table'
+                  x: '24'
+                  'y': '2'
+                  width: '48'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color
+                      value: 7499FF
+                    - type: INTEGER
+                      name: ds.0.fill
+                      value: '4'
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Table [*]: Size'
+                    - type: INTEGER
+                      name: ds.0.stacked
+                      value: '1'
+                    - type: INTEGER
+                      name: ds.0.width
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: CHTAA
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: item
+                  name: 'Number of tables'
+                  x: '36'
+                  width: '18'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on ClickHouse by HTTP'
+                        key: clickhouse.zbxdb.tables.count
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                - type: svggraph
+                  name: 'Daily change by table'
+                  x: '36'
+                  'y': '10'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: INTEGER
+                      name: ds.0.aggregate_function
+                      value: '7'
+                    - type: STRING
+                      name: ds.0.aggregate_interval
+                      value: 1d
+                    - type: STRING
+                      name: ds.0.color
+                      value: FFA059
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Table [*]: Size, change over 24h'
+                    - type: INTEGER
+                      name: ds.0.stacked
+                      value: '1'
+                    - type: INTEGER
+                      name: ds.0.type
+                      value: '3'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: CHTAB
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                    - type: STRING
+                      name: time_period.from
+                      value: now-14d
+                    - type: STRING
+                      name: time_period.to
+                      value: now
+                - type: item
+                  name: 'Compression ratio'
+                  x: '54'
+                  width: '18'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on ClickHouse by HTTP'
+                        key: clickhouse.zbxdb.tables.compression.ratio
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+            - name: Compression
+              widgets:
+                - type: item
+                  name: 'Size on disk'
+                  width: '18'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on ClickHouse by HTTP'
+                        key: clickhouse.zbxdb.tables.size.total
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                - type: dataover
+                  name: 'Compression by table'
+                  'y': '2'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: INTEGER
+                      name: style
+                      value: '1'
+                    - type: INTEGER
+                      name: tags.0.operator
+                      value: '1'
+                    - type: STRING
+                      name: tags.0.tag
+                      value: component
+                    - type: STRING
+                      name: tags.0.value
+                      value: compression
+                - type: svggraph
+                  name: 'Compression ratio by table'
+                  'y': '10'
+                  width: '72'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color
+                      value: 00C48C
+                    - type: INTEGER
+                      name: ds.0.fill
+                      value: '0'
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Table [*]: Compression ratio'
+                    - type: INTEGER
+                      name: ds.0.width
+                      value: '2'
+                    - type: STRING
+                      name: lefty_min
+                      value: '0'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '3'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: CHTAF
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: item
+                  name: 'Size, uncompressed'
+                  x: '18'
+                  width: '18'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on ClickHouse by HTTP'
+                        key: clickhouse.zbxdb.tables.size.total.uncompressed
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                - type: item
+                  name: 'Compression ratio'
+                  x: '36'
+                  width: '18'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on ClickHouse by HTTP'
+                        key: clickhouse.zbxdb.tables.compression.ratio
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                - type: svggraph
+                  name: 'Uncompressed size by table'
+                  x: '36'
+                  'y': '2'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color
+                      value: FFBF59
+                    - type: INTEGER
+                      name: ds.0.fill
+                      value: '4'
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Table [*]: Size, uncompressed'
+                    - type: INTEGER
+                      name: ds.0.stacked
+                      value: '1'
+                    - type: INTEGER
+                      name: ds.0.width
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '3'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: CHTAC
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: item
+                  name: 'Number of monitored tables'
+                  x: '54'
+                  width: '18'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on ClickHouse by HTTP'
+                        key: clickhouse.zbxdb.tables.count.monitored
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+            - name: 'Rows and parts'
+              widgets:
+                - type: item
+                  name: 'Number of rows'
+                  width: '18'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on ClickHouse by HTTP'
+                        key: clickhouse.zbxdb.tables.rows.total
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                - type: svggraph
+                  name: 'Rows by table'
+                  'y': '2'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color
+                      value: 7499FF
+                    - type: INTEGER
+                      name: ds.0.fill
+                      value: '4'
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Table [*]: Number of rows'
+                    - type: INTEGER
+                      name: ds.0.stacked
+                      value: '1'
+                    - type: INTEGER
+                      name: ds.0.width
+                      value: '1'
+                    - type: STRING
+                      name: lefty_min
+                      value: '0'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '3'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: CHTAE
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: item
+                  name: 'Number of active parts'
+                  x: '18'
+                  width: '18'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on ClickHouse by HTTP'
+                        key: clickhouse.zbxdb.tables.parts.total
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                - type: item
+                  name: 'Number of tables'
+                  x: '36'
+                  width: '18'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on ClickHouse by HTTP'
+                        key: clickhouse.zbxdb.tables.count
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                - type: svggraph
+                  name: 'Active parts by table'
+                  x: '36'
+                  'y': '2'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color
+                      value: FFA059
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Table [*]: Number of active parts'
+                    - type: INTEGER
+                      name: ds.0.width
+                      value: '2'
+                    - type: STRING
+                      name: lefty_min
+                      value: '0'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '3'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: CHTAD
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: item
+                  name: 'Number of monitored tables'
+                  x: '54'
+                  width: '18'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on ClickHouse by HTTP'
+                        key: clickhouse.zbxdb.tables.count.monitored
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'

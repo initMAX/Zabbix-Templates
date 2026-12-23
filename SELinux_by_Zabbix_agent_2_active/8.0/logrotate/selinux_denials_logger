@@ -1,0 +1,13 @@
+/var/log/selinux_denials.log {
+    weekly
+    rotate 4
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 0644 root root
+    sharedscripts
+    postrotate
+        systemctl restart selinux_denials_logger.service > /dev/null 2>&1 || true
+    endscript
+}

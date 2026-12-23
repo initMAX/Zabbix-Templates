@@ -1,0 +1,3165 @@
+zabbix_export:
+  version: '7.4'
+  template_groups:
+    - uuid: 612cd71d525444e8a35d3ec35f6272ee
+      name: Templates/initMAX
+  templates:
+    - uuid: 391cf71ba2c44513aa281b02fb64f2f4
+      template: 'initMAX Zabbix MCP by HTTP'
+      name: 'initMAX Zabbix MCP by HTTP'
+      description: |
+        Checks the availability of the initMAX Zabbix MCP Server, the health of its Zabbix connections and a read-only MCP tool call. Optional checks cover public endpoints, OAuth metadata and the latest GitHub release.
+
+        With Zabbix MCP Server 1.51 or later and permission to read /metrics, the dashboard also shows clients, tools, API requests, settings, token expiry and telemetry delivery. The host needs no interface.
+
+        More of our templates can be found on
+        https://git.initmax.cz/initMAX-Public/zabbix-templates
+
+        Developed by initMAX s.r.o.
+        https://www.initmax.com
+
+      wizard_ready: 'YES'
+      readme: |
+        ## Overview
+
+        Zabbix checks the service and its backend connections through `/health`. Every five minutes it also opens an MCP session, lists tools and calls `host_get` for one host ID.
+
+        ## Requirements
+
+        Zabbix MCP Server 1.45 or later with Streamable HTTP, reachable from the monitoring server or proxy. Usage and settings require 1.51 or later.
+
+        ## Setup
+
+        1. In **Tokens → Create**, create a read-only MCP token with only the **monitoring** scope. Restrict **Allowed IPs** to the monitoring server or proxy.
+        2. For usage and settings, enable **Allow reading /metrics**. This exposes all caller names. Otherwise disable **Get metrics** and **Failed tool calls, in %** on the host.
+        3. Enter the base URL without `/mcp` or a trailing slash and the MCP token. For remote connections use HTTPS and enable **Verify TLS for the MCP check**. The scripted check skips verification by default. HTTP agent items always verify HTTPS certificates.
+        4. Leave the optional endpoint URLs empty unless needed. Check **Service status** and **MCP check: Status** in **Monitoring → Latest data**.
+
+      vendor:
+        name: 'initMAX s.r.o.'
+        version: 7.4-2
+      groups:
+        - name: Templates/initMAX
+      items:
+        - uuid: 93a80ae16e794a53965ceff0e3f90dd9
+          name: 'MCP check: Last error'
+          type: DEPENDENT
+          key: zabbix.mcp.check.error
+          value_type: CHAR
+          description: 'Why the last MCP check failed: the step and the reason. Empty while the check works.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.error
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: zabbix.mcp.check.get
+          tags:
+            - tag: component
+              value: mcp
+        - uuid: d8d684085e424ee5af2b61f17a55f26d
+          name: 'MCP check: Get data'
+          type: SCRIPT
+          key: zabbix.mcp.check.get
+          delay: 5m
+          history: '0'
+          value_type: TEXT
+          params: |
+            var params = JSON.parse(value),
+                endpoint = params.url.replace(/\/+$/, '') + '/mcp',
+                request,
+                session = '',
+                protocol = '',
+                result = {status: 0, error: ''},
+                started = Date.now();
+
+            function createRequest() {
+              var peerRead = false,
+                  hostRead = false,
+                  client;
+
+              if (params.verify_tls === '0') {
+                return new HttpRequest();
+              }
+              if (params.verify_tls !== '1') {
+                throw 'MCP check TLS verification must be 0 or 1.';
+              }
+              if (!/^https:\/\//i.test(endpoint)) {
+                throw 'MCP check TLS verification requires an HTTPS URL.';
+              }
+
+              // Older Zabbix builds silently ignore constructor options. Check both before sending a token.
+              client = new HttpRequest({
+                get SSLVerifyPeer() {
+                  peerRead = true;
+                  return true;
+                },
+                get SSLVerifyHost() {
+                  hostRead = true;
+                  return true;
+                }
+              });
+              if (!peerRead || !hostRead) {
+                throw 'This Zabbix server or proxy cannot verify TLS in scripts. Upgrade the monitoring component.';
+              }
+              return client;
+            }
+
+            function setHeaders() {
+              request.clearHeader();
+              request.addHeader('Content-Type: application/json');
+              request.addHeader('Accept: application/json, text/event-stream');
+
+              if (params.token !== '') {
+                request.addHeader('Authorization: Bearer ' + params.token);
+              }
+              if (session !== '') {
+                request.addHeader('Mcp-Session-Id: ' + session);
+              }
+              if (protocol !== '') {
+                request.addHeader('MCP-Protocol-Version: ' + protocol);
+              }
+            }
+
+            function explain(code) {
+              if (code === 401) {
+                return ' (the MCP token is missing, wrong or not allowed from this address)';
+              }
+              if (code === 403) {
+                return ' (the address of the Zabbix server or proxy is not allowed)';
+              }
+              if (code === 404) {
+                return ' (no MCP endpoint at ' + endpoint + ', or the session has expired)';
+              }
+              return '';
+            }
+
+            function messages(response) {
+              var list = [];
+
+              try {
+                list.push(JSON.parse(response));
+              }
+              catch (error) {
+                response.split(/\r?\n/).forEach(function (line) {
+                  if (line.indexOf('data:') === 0) {
+                    try {
+                      list.push(JSON.parse(line.substring(5)));
+                    }
+                    catch (ignore) {}
+                  }
+                });
+              }
+
+              return list;
+            }
+
+            function call(method, id, rpcParams) {
+              var body = {jsonrpc: '2.0', method: method},
+                  response,
+                  code,
+                  list,
+                  i;
+
+              if (id !== null) {
+                body.id = id;
+              }
+              if (rpcParams) {
+                body.params = rpcParams;
+              }
+
+              setHeaders();
+              response = request.post(endpoint, JSON.stringify(body));
+              code = request.getStatus();
+
+              if (id === null) {
+                if (code !== 200 && code !== 202) {
+                  throw method + ': HTTP ' + code + explain(code);
+                }
+                return null;
+              }
+              if (code !== 200) {
+                throw method + ': HTTP ' + code + explain(code);
+              }
+
+              list = messages(response || '');
+
+              for (i = 0; i < list.length; i++) {
+                if (list[i] && list[i].id === id) {
+                  if (list[i].error) {
+                    throw method + ': ' + (list[i].error.message || JSON.stringify(list[i].error));
+                  }
+                  return list[i].result || {};
+                }
+              }
+
+              throw method + ': no answer in the response';
+            }
+
+            function sessionId() {
+              var headers = request.getHeaders(true),
+                  found = '';
+
+              Object.keys(headers).forEach(function (name) {
+                if (name.toLowerCase() === 'mcp-session-id') {
+                  found = String(headers[name][0] || '');
+                }
+              });
+
+              return found;
+            }
+
+            function toolError(answer) {
+              var text = '';
+
+              (answer.content || []).forEach(function (part) {
+                if (part.type === 'text' && text === '') {
+                  text = String(part.text).substring(0, 200);
+                }
+              });
+
+              return text;
+            }
+
+            try {
+              request = createRequest();
+              if (params.proxy !== '') {
+                request.setProxy(params.proxy);
+              }
+
+              var init = call('initialize', 1, {
+                    protocolVersion: '2025-06-18',
+                    capabilities: {},
+                    clientInfo: {name: 'Zabbix', version: '1.0'}
+                  }),
+                  tools = 0,
+                  cursor = null,
+                  page = 0,
+                  list,
+                  answer,
+                  callStarted;
+
+              session = sessionId();
+              protocol = init.protocolVersion || '';
+              result.protocol_version = protocol;
+
+              call('notifications/initialized', null);
+
+              do {
+                list = call('tools/list', 2 + page, cursor === null ? {} : {cursor: cursor});
+                tools += (list.tools || []).length;
+                cursor = list.nextCursor || null;
+                page++;
+              } while (cursor !== null && page < 20);
+
+              result.tools = tools;
+
+              callStarted = Date.now();
+              answer = call('tools/call', 100, {name: 'host_get', arguments: {output: 'hostid', limit: 1}});
+              result.response_time = (Date.now() - callStarted) / 1000;
+
+              if (answer.isError) {
+                throw 'tools/call: host_get failed: ' + toolError(answer);
+              }
+
+              result.status = 1;
+            }
+            catch (error) {
+              result.error = String(error);
+            }
+
+            if (session !== '') {
+              try {
+                setHeaders();
+                request.delete(endpoint);
+              }
+              catch (ignore) {}
+            }
+
+            result.time = (Date.now() - started) / 1000;
+
+            return JSON.stringify(result);
+
+          description: 'Uses the MCP server the way an AI client does, with the MCP token: opens a session, lists the tools, calls the read-only tool host_get for one host ID and closes the session. Set {$ZABBIX.MCP.CHECK.TLS.VERIFY} to 1 to verify the HTTPS certificate and hostname before sending the token. Each host_get call counts towards token usage.'
+          timeout: '{$ZABBIX.MCP.TIMEOUT}'
+          parameters:
+            - name: proxy
+              value: '{$ZABBIX.MCP.HTTP.PROXY}'
+            - name: token
+              value: '{$ZABBIX.MCP.TOKEN}'
+            - name: url
+              value: '{$ZABBIX.MCP.URL}'
+            - name: verify_tls
+              value: '{$ZABBIX.MCP.CHECK.TLS.VERIFY}'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 3a1af35f940d4145b229d7e18770c40a
+          name: 'MCP check: Protocol version'
+          type: DEPENDENT
+          key: zabbix.mcp.check.protocol
+          value_type: CHAR
+          description: 'The MCP protocol version the MCP server agreed to in the last check.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.protocol_version
+              error_handler: DISCARD_VALUE
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          master_item:
+            key: zabbix.mcp.check.get
+          tags:
+            - tag: component
+              value: mcp
+        - uuid: 623893934d2048b3b1636f81556f723a
+          name: 'MCP check: Tool call response time'
+          type: DEPENDENT
+          key: zabbix.mcp.check.response_time
+          value_type: FLOAT
+          units: s
+          description: 'How long the tool call of the last check took, from the request to the answer: the MCP server, its Zabbix API call and the way back.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.response_time
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: zabbix.mcp.check.get
+          tags:
+            - tag: component
+              value: mcp
+          triggers:
+            - uuid: e64ee1f13c1b4a6181978573f013448b
+              expression: 'min(/initMAX Zabbix MCP by HTTP/zabbix.mcp.check.response_time,15m)>{$ZABBIX.MCP.CHECK.RESPONSE_TIME.MAX.WARN}'
+              name: 'Zabbix MCP: Tool calls are slow'
+              event_name: 'Zabbix MCP: Tool calls are slow (over {$ZABBIX.MCP.CHECK.RESPONSE_TIME.MAX.WARN}s for 15m)'
+              opdata: 'Response time: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'Every tool call of the MCP check in the last 15 minutes took longer than {$ZABBIX.MCP.CHECK.RESPONSE_TIME.MAX.WARN} seconds. Compare it with "Zabbix server [*]: Response time": when the Zabbix API is fast, the time is spent in the MCP server or on the way to it.'
+              dependencies:
+                - name: 'Zabbix MCP: MCP check failed'
+                  expression: 'count(/initMAX Zabbix MCP by HTTP/zabbix.mcp.check.status,#2,"eq",0)=2 and length(last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.check.error))>0'
+              tags:
+                - tag: scope
+                  value: performance
+        - uuid: 70f19ebe3c0c400d81c1a324cd31ba07
+          name: 'MCP check: Status'
+          type: DEPENDENT
+          key: zabbix.mcp.check.status
+          trends: '0'
+          description: |
+            Whether the last MCP check worked from start to end: session, tool list and tool call.
+
+            Possible values:
+            0 - Down
+            1 - Up
+
+          valuemap:
+            name: 'Service state'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.status
+          master_item:
+            key: zabbix.mcp.check.get
+          tags:
+            - tag: component
+              value: mcp
+          triggers:
+            - uuid: 9bba36bd4a1f4c5999c0531684da018c
+              expression: 'nodata(/initMAX Zabbix MCP by HTTP/zabbix.mcp.check.status,30m)=1'
+              name: 'Zabbix MCP: Failed to fetch MCP check data'
+              event_name: 'Zabbix MCP: Failed to fetch MCP check data (or no data for 30m)'
+              priority: WARNING
+              description: 'The MCP check has not returned a result for 30 minutes while the service answers. Usually a request to the MCP endpoint hung until {$ZABBIX.MCP.TIMEOUT} ran out: the error of the item "MCP check: Get data" says so. Acknowledge to close the problem manually.'
+              manual_close: 'YES'
+              dependencies:
+                - name: 'Zabbix MCP: Service is down'
+                  expression: 'count(/initMAX Zabbix MCP by HTTP/zabbix.mcp.ping,#3,"eq",0)=3'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: f9ca6277bff345a6831ea52008ecfb9e
+          name: 'MCP check: Tools available'
+          type: DEPENDENT
+          key: zabbix.mcp.check.tools
+          description: 'How many tools the MCP token sees in tools/list. The number follows the scopes of the token, the tool settings of the MCP server and the Zabbix versions behind it.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.tools
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: zabbix.mcp.check.get
+          tags:
+            - tag: component
+              value: mcp
+        - uuid: f0653a119fb84a7581191642b34e906a
+          name: 'Zabbix servers: Overall health'
+          type: DEPENDENT
+          key: zabbix.mcp.health
+          trends: '0'
+          description: |
+            The health of the Zabbix servers behind the MCP server, as far as the MCP token may use them.
+
+            Possible values:
+            0 - Healthy, every Zabbix server answers and accepts the credentials
+            1 - Degraded, some of them do
+            2 - Unhealthy, none of them does
+            3 - Unknown, not checked yet
+
+          valuemap:
+            name: 'Zabbix MCP health'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var states = {
+                    'healthy': 0,
+                    'degraded': 1,
+                    'unhealthy': 2,
+                    'unknown': 3
+                  };
+                  var health = JSON.parse(value).health;
+
+                  if (!(health in states)) {
+                    throw 'The answer has no health details: the MCP token is missing or not accepted.';
+                  }
+
+                  return states[health];
+
+          master_item:
+            key: zabbix.mcp.health.get
+          tags:
+            - tag: component
+              value: health
+          triggers:
+            - uuid: 551b4f38c5fb4d9f9c4504f25bede70c
+              expression: 'nodata(/initMAX Zabbix MCP by HTTP/zabbix.mcp.health,30m)=1'
+              name: 'Zabbix MCP: Failed to fetch health data'
+              event_name: 'Zabbix MCP: Failed to fetch health data (or no data for 30m)'
+              priority: WARNING
+              description: 'No health data for 30 minutes while the service answers. Usually the MCP token is missing, expired, or not allowed from this address, or {$ZABBIX.MCP.URL} is wrong: the error of the item "Get health" says which. Acknowledge to close the problem manually.'
+              manual_close: 'YES'
+              dependencies:
+                - name: 'Zabbix MCP: Service is down'
+                  expression: 'count(/initMAX Zabbix MCP by HTTP/zabbix.mcp.ping,#3,"eq",0)=3'
+              tags:
+                - tag: scope
+                  value: availability
+            - uuid: e869c24cdb90469daf46eb8bff981fd3
+              expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.health)=2'
+              name: 'Zabbix MCP: No Zabbix server is working'
+              priority: HIGH
+              description: 'The MCP server cannot use any of its Zabbix servers, so every tool call fails. The items "Zabbix server [*]: Failure reason" say why.'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: e074bb1ead8e48b3a30aaa87705a80ff
+          name: 'Zabbix servers: Time since last check'
+          type: DEPENDENT
+          key: zabbix.mcp.health.age
+          units: s
+          description: 'How long ago the MCP server last checked its Zabbix servers. It checks them in the background every `health_check_interval` seconds, 60 by default.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var checked = JSON.parse(value).checked_at;
+
+                  if (!checked) {
+                    return '{}';
+                  }
+
+                  return JSON.stringify({value: Math.max(0, Math.round((Date.now() - Date.parse(checked)) / 1000))});
+
+            - type: JSONPATH
+              parameters:
+                - $.value
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: zabbix.mcp.health.get
+          tags:
+            - tag: component
+              value: health
+          triggers:
+            - uuid: 03b6b8d7e1924b11a9a90b0bca04906d
+              expression: 'min(/initMAX Zabbix MCP by HTTP/zabbix.mcp.health.age,5m)>{$ZABBIX.MCP.HEALTH.CHECK.AGE.MAX.WARN}'
+              name: 'Zabbix MCP: Zabbix server checks have stalled'
+              event_name: 'Zabbix MCP: Zabbix server checks have stalled (no check for over {$ZABBIX.MCP.HEALTH.CHECK.AGE.MAX.WARN}s)'
+              opdata: 'Last check: {ITEM.LASTVALUE1} ago'
+              priority: WARNING
+              description: 'The MCP server has not checked its Zabbix servers for longer than expected, so the status items show an old state. Check the MCP server log. With a `health_check_interval` above 5 minutes, raise {$ZABBIX.MCP.HEALTH.CHECK.AGE.MAX.WARN}.'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: cc9f324b589040e992e1badaa8b1ad1b
+          name: 'Get health'
+          type: HTTP_AGENT
+          key: zabbix.mcp.health.get
+          history: '0'
+          value_type: TEXT
+          description: 'The health report of the MCP server for the Zabbix servers the MCP token may use. Without a token the answer has no details; with a token the MCP server does not accept it is HTTP 401.'
+          preprocessing:
+            - type: CHECK_NOT_SUPPORTED
+              parameters:
+                - '0'
+                - 'Cannot perform request'
+          timeout: '{$ZABBIX.MCP.TIMEOUT}'
+          url: '{$ZABBIX.MCP.URL}/health'
+          http_proxy: '{$ZABBIX.MCP.HTTP.PROXY}'
+          headers:
+            - name: Authorization
+              value: 'Bearer {$ZABBIX.MCP.TOKEN}'
+          verify_peer: 'YES'
+          verify_host: 'YES'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: f21e244af6b84da598961818a5360671
+          name: 'Requests with a refused token per minute'
+          type: DEPENDENT
+          key: zabbix.mcp.metrics.auth.refused.rate
+          value_type: FLOAT
+          units: '!cpm'
+          description: 'Requests refused because of their token, per minute: not valid, expired, revoked or not allowed from the address. A request without a token is not counted.'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - zabbix_mcp_auth_rejected_total
+                - function
+                - sum
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
+            - type: MULTIPLIER
+              parameters:
+                - '60'
+          master_item:
+            key: zabbix.mcp.metrics.get
+          tags:
+            - tag: component
+              value: security
+          triggers:
+            - uuid: 5f8fe9893ab74dc28dbad8e86cbd14d8
+              expression: 'min(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.auth.refused.rate,10m)>{$ZABBIX.MCP.AUTH.REFUSED.MAX.WARN}'
+              name: 'Zabbix MCP: Many requests with a refused token'
+              event_name: 'Zabbix MCP: Many requests with a refused token (over {$ZABBIX.MCP.AUTH.REFUSED.MAX.WARN} a minute for 10m)'
+              opdata: 'Refused: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'Requests with a token the MCP server does not accept keep coming: a client with an old or expired token, or somebody trying tokens. The log of the MCP server names the address.'
+              tags:
+                - tag: scope
+                  value: security
+        - uuid: 47515695dae340619f0e67e7a050962f
+          name: 'Failed tool calls, in %'
+          type: CALCULATED
+          key: zabbix.mcp.metrics.calls.failed.pct
+          value_type: FLOAT
+          units: '%'
+          params: '100*avg(//zabbix.mcp.metrics.calls.failed.rate,10m)/(avg(//zabbix.mcp.metrics.calls.rate,10m)+(avg(//zabbix.mcp.metrics.calls.rate,10m)=0))'
+          description: 'The share of tool calls that failed in the last 10 minutes. 0 when there were no calls.'
+          preprocessing:
+            - type: CHECK_NOT_SUPPORTED
+              parameters:
+                - '0'
+                - 'not enough data'
+          tags:
+            - tag: component
+              value: usage
+        - uuid: 959e14914f9741a6a2e844eb7c6a49b1
+          name: 'Failed tool calls per minute'
+          type: DEPENDENT
+          key: zabbix.mcp.metrics.calls.failed.rate
+          value_type: FLOAT
+          units: '!cpm'
+          description: 'Tool calls that ended with an error, per minute: wrong arguments, a missing permission, or Zabbix not answering.'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - 'zabbix_mcp_tool_calls_total{result="error"}'
+                - function
+                - sum
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
+            - type: MULTIPLIER
+              parameters:
+                - '60'
+          master_item:
+            key: zabbix.mcp.metrics.get
+          tags:
+            - tag: component
+              value: usage
+        - uuid: 8b8eba665d204494aed3ebfd734af9f1
+          name: 'Tool calls per minute'
+          type: DEPENDENT
+          key: zabbix.mcp.metrics.calls.rate
+          value_type: FLOAT
+          units: '!cpm'
+          description: 'Tool calls of all MCP clients, per minute.'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - zabbix_mcp_tool_calls_total
+                - function
+                - sum
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
+            - type: MULTIPLIER
+              parameters:
+                - '60'
+          master_item:
+            key: zabbix.mcp.metrics.get
+          tags:
+            - tag: component
+              value: usage
+        - uuid: cc8af4af978742479d31dd2989b356eb
+          name: 'Get metrics'
+          type: HTTP_AGENT
+          key: zabbix.mcp.metrics.get
+          history: '0'
+          value_type: TEXT
+          description: 'The usage counters of the MCP server in the Prometheus format. Needs Zabbix MCP Server 1.51 and a token with "Allow reading /metrics". Without them this item is not supported and says why; the rest of the template works. To turn off usage monitoring, disable this item and "Failed tool calls, in %".'
+          preprocessing:
+            - type: CHECK_NOT_SUPPORTED
+              parameters:
+                - '0'
+                - 'Cannot perform request'
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  if (value.indexOf('# HELP') === 0 || value.indexOf('# TYPE') === 0) {
+                    return value;
+                  }
+                  if (value.indexOf('metrics_not_allowed') !== -1) {
+                    throw 'The MCP token may not read the metrics: switch on "Allow reading /metrics" of the token in the admin portal.';
+                  }
+
+                  throw 'No metrics at this address: no MCP token may read them yet, or the MCP server is older than 1.51.';
+
+          timeout: '{$ZABBIX.MCP.TIMEOUT}'
+          url: '{$ZABBIX.MCP.URL}/metrics'
+          status_codes: '200,403,404'
+          http_proxy: '{$ZABBIX.MCP.HTTP.PROXY}'
+          headers:
+            - name: Authorization
+              value: 'Bearer {$ZABBIX.MCP.TOKEN}'
+          verify_peer: 'YES'
+          verify_host: 'YES'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: bba24672f1b746519b2719ed2ce253a8
+          name: 'Requests over the rate limit per minute'
+          type: DEPENDENT
+          key: zabbix.mcp.metrics.rate_limited.rate
+          value_type: FLOAT
+          units: '!cpm'
+          description: 'Zabbix API requests not made because the client had used up `rate_limit` of the MCP server, per minute.'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - zabbix_mcp_rate_limited_total
+                - function
+                - sum
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
+            - type: MULTIPLIER
+              parameters:
+                - '60'
+          master_item:
+            key: zabbix.mcp.metrics.get
+          tags:
+            - tag: component
+              value: usage
+        - uuid: c78370a008834821a555e55be7caec6c
+          name: 'Open MCP sessions'
+          type: DEPENDENT
+          key: zabbix.mcp.metrics.sessions
+          description: 'Open MCP sessions over the streamable HTTP transport. A client of the 2026-07-28 protocol has none, and over SSE or stdio there is no value.'
+          preprocessing:
+            - type: PROMETHEUS_PATTERN
+              parameters:
+                - zabbix_mcp_sessions
+                - value
+                - ''
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: zabbix.mcp.metrics.get
+          tags:
+            - tag: component
+              value: usage
+        - uuid: 735a97b7e81349de9df49c9df0b09845
+          name: 'Service status'
+          type: HTTP_AGENT
+          key: zabbix.mcp.ping
+          trends: '0'
+          description: |
+            Whether the MCP server answers `{$ZABBIX.MCP.URL}/health` with a healthy status. Asked without a token, so a server that is down and a token that is refused are told apart.
+
+            Possible values:
+            0 - Down
+            1 - Up
+
+          valuemap:
+            name: 'Service state'
+          preprocessing:
+            - type: CHECK_NOT_SUPPORTED
+              parameters:
+                - '-1'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  try {
+                    return JSON.parse(value).status === 'ok' ? 1 : 0;
+                  }
+                  catch (error) {
+                    return 0;
+                  }
+
+          timeout: '{$ZABBIX.MCP.TIMEOUT}'
+          url: '{$ZABBIX.MCP.URL}/health'
+          http_proxy: '{$ZABBIX.MCP.HTTP.PROXY}'
+          verify_peer: 'YES'
+          verify_host: 'YES'
+          tags:
+            - tag: component
+              value: health
+          triggers:
+            - uuid: 4a5b941528494f5489804fee1244b24a
+              expression: 'count(/initMAX Zabbix MCP by HTTP/zabbix.mcp.ping,#3,"eq",0)=3'
+              name: 'Zabbix MCP: Service is down'
+              priority: HIGH
+              description: 'The MCP server has not answered `/health` three times in a row: the process is not running, the address or port is wrong, or an IP allowlist (`allowed_hosts`) leaves out the Zabbix server or proxy. Acknowledge to close the problem manually.'
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 426ab358fa1745ada26b99e1d3ae0295
+          name: Uptime
+          type: DEPENDENT
+          key: zabbix.mcp.uptime
+          trends: '0'
+          units: uptime
+          description: 'How long the MCP server process has been running.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.uptime_seconds
+          master_item:
+            key: zabbix.mcp.health.get
+          tags:
+            - tag: component
+              value: application
+          triggers:
+            - uuid: ac7b490c20f042b3aab7e43f43779ce9
+              expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.uptime)<10m'
+              name: 'Zabbix MCP: Service has been restarted'
+              event_name: 'Zabbix MCP: Service has been restarted (uptime < 10m)'
+              priority: INFO
+              description: 'The MCP server process started less than 10 minutes ago. An update or a changed setting that needs a restart does this. Acknowledge to close the problem manually.'
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: notice
+        - uuid: 297ef37308ce4ec3a85242ccb3e9eb1e
+          name: Version
+          type: DEPENDENT
+          key: zabbix.mcp.version
+          value_type: CHAR
+          description: 'The version of the MCP server.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.version
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          master_item:
+            key: zabbix.mcp.health.get
+          tags:
+            - tag: component
+              value: application
+          triggers:
+            - uuid: 7caee22b58724fce9c7a5d3a56a1ce68
+              expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.version,#1)<>last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.version,#2) and length(last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.version))>0'
+              name: 'Zabbix MCP: Version has changed'
+              event_name: 'Zabbix MCP: Version has changed (new version: {ITEM.VALUE})'
+              priority: INFO
+              description: 'The MCP server runs another version. Acknowledge to close the problem manually.'
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: notice
+        - uuid: 8d87844d56a3441c80affdd4dad0be53
+          name: 'Latest release'
+          type: HTTP_AGENT
+          key: zabbix.mcp.version.latest
+          delay: 1h
+          value_type: CHAR
+          description: 'The newest release of the Zabbix MCP Server, read from {$ZABBIX.MCP.RELEASE.URL}. The Zabbix server or proxy needs access to api.github.com; where it has none, disable this item.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.tag_name
+            - type: LTRIM
+              parameters:
+                - v
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          timeout: '{$ZABBIX.MCP.TIMEOUT}'
+          url: '{$ZABBIX.MCP.RELEASE.URL}'
+          http_proxy: '{$ZABBIX.MCP.HTTP.PROXY}'
+          headers:
+            - name: Accept
+              value: application/vnd.github+json
+            - name: User-Agent
+              value: Zabbix
+          verify_peer: 'YES'
+          verify_host: 'YES'
+          tags:
+            - tag: component
+              value: application
+      discovery_rules:
+        - uuid: 1d06e10498b046e0bcec83103fa96b44
+          name: 'Endpoint discovery'
+          type: SCRIPT
+          key: zabbix.mcp.endpoint.discovery
+          delay: 1h
+          params: |
+            var urls = JSON.parse(value);
+            var endpoints = [];
+
+            Object.keys(urls).forEach(function (name) {
+              if (urls[name] !== '') {
+                endpoints.push({'{#ENDPOINT}': name, '{#URL}': urls[name].replace(/\/+$/, '') + '/health'});
+              }
+            });
+
+            return JSON.stringify(endpoints);
+
+          description: 'Discovers the endpoints set in {$ZABBIX.MCP.PORTAL.URL} and {$ZABBIX.MCP.PUBLIC.URL}, once an hour. A macro left empty leaves its endpoint out. Nothing is requested here; the endpoints are checked by the discovered items.'
+          item_prototypes:
+            - uuid: 2b96ed6902864172ba79f97e65fe2149
+              name: 'Endpoint [{#ENDPOINT}]: Status'
+              type: HTTP_AGENT
+              key: 'zabbix.mcp.endpoint.status[{#ENDPOINT}]'
+              trends: '0'
+              description: |
+                Whether `{#URL}` answers with a healthy status.
+
+                Possible values:
+                0 - Down
+                1 - Up
+
+              valuemap:
+                name: 'Service state'
+              preprocessing:
+                - type: CHECK_NOT_SUPPORTED
+                  parameters:
+                    - '-1'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '0'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      try {
+                        return JSON.parse(value).status === 'ok' ? 1 : 0;
+                      }
+                      catch (error) {
+                        return 0;
+                      }
+
+              timeout: '{$ZABBIX.MCP.TIMEOUT}'
+              url: '{#URL}'
+              http_proxy: '{$ZABBIX.MCP.HTTP.PROXY}'
+              verify_peer: 'YES'
+              verify_host: 'YES'
+              tags:
+                - tag: component
+                  value: health
+                - tag: endpoint
+                  value: '{#ENDPOINT}'
+              trigger_prototypes:
+                - uuid: 52553b7cff314b8a81cb15e8563c06ab
+                  expression: 'count(/initMAX Zabbix MCP by HTTP/zabbix.mcp.endpoint.status[{#ENDPOINT}],#3,"eq",0)=3'
+                  name: 'Zabbix MCP: Endpoint [{#ENDPOINT}] is not available'
+                  priority: AVERAGE
+                  description: '`{#URL}` has not answered with a healthy status three times in a row while the MCP server itself answers. For the public endpoint look at the reverse proxy or the tunnel in front of the MCP server; for the admin portal at `[admin]` in its configuration.'
+                  dependencies:
+                    - name: 'Zabbix MCP: Service is down'
+                      expression: 'count(/initMAX Zabbix MCP by HTTP/zabbix.mcp.ping,#3,"eq",0)=3'
+                  tags:
+                    - tag: scope
+                      value: availability
+          parameters:
+            - name: admin-portal
+              value: '{$ZABBIX.MCP.PORTAL.URL}'
+            - name: public
+              value: '{$ZABBIX.MCP.PUBLIC.URL}'
+        - uuid: 0607db0197df47ba8c3a36b3b499b0b0
+          name: 'MCP client discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.metrics.client.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#CLIENT}'
+                value: '{$ZABBIX.MCP.CLIENT.NAME.MATCHES}'
+              - macro: '{#CLIENT}'
+                value: '{$ZABBIX.MCP.CLIENT.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the MCP tokens and OAuth clients that have called a tool since the MCP server started.'
+          item_prototypes:
+            - uuid: 57703f5138fb452690958a3728451a99
+              name: 'Client [{#CLIENT}]: Failed calls per minute'
+              type: DEPENDENT
+              key: 'zabbix.mcp.metrics.client.calls.failed.rate[{#KIND},{#CLIENT}]'
+              value_type: FLOAT
+              units: '!cpm'
+              description: 'Tool calls of this client that ended with an error, per minute.'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'zabbix_mcp_tool_calls_total{caller="{#CLIENT}",kind="{#KIND}",result="error"}'
+                    - function
+                    - sum
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '0'
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '60'
+              master_item:
+                key: zabbix.mcp.metrics.get
+              tags:
+                - tag: client
+                  value: '{#CLIENT}'
+                - tag: component
+                  value: client
+            - uuid: 9842b891cf4743ccbce03b4c2349973c
+              name: 'Client [{#CLIENT}]: Calls per minute'
+              type: DEPENDENT
+              key: 'zabbix.mcp.metrics.client.calls.rate[{#KIND},{#CLIENT}]'
+              value_type: FLOAT
+              units: '!cpm'
+              description: 'Tool calls of this client, per minute. {#KIND}: an MCP token or an OAuth client.'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'zabbix_mcp_tool_calls_total{caller="{#CLIENT}",kind="{#KIND}"}'
+                    - function
+                    - sum
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '0'
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '60'
+              master_item:
+                key: zabbix.mcp.metrics.get
+              tags:
+                - tag: client
+                  value: '{#CLIENT}'
+                - tag: component
+                  value: client
+            - uuid: 1fb09599bce5408fb1b41cbf8c161d85
+              name: 'Client [{#CLIENT}]: Last call'
+              type: DEPENDENT
+              key: 'zabbix.mcp.metrics.client.last_call[{#KIND},{#CLIENT}]'
+              trends: '0'
+              units: unixtime
+              description: 'When this client last called a tool.'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'zabbix_mcp_caller_last_call_timestamp_seconds{caller="{#CLIENT}",kind="{#KIND}"}'
+                    - value
+                    - ''
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: zabbix.mcp.metrics.get
+              tags:
+                - tag: client
+                  value: '{#CLIENT}'
+                - tag: component
+                  value: client
+          master_item:
+            key: zabbix.mcp.metrics.get
+          lld_macro_paths:
+            - lld_macro: '{#CLIENT}'
+              path: $.labels.caller
+            - lld_macro: '{#KIND}'
+              path: $.labels.kind
+          preprocessing:
+            - type: PROMETHEUS_TO_JSON
+              parameters:
+                - zabbix_mcp_caller_last_call_timestamp_seconds
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: f3669b25faf54fc49c160c601ae35291
+          name: 'Zabbix API request discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.metrics.server.requests.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#SERVER}'
+                value: '{$ZABBIX.MCP.SERVER.NAME.MATCHES}'
+              - macro: '{#SERVER}'
+                value: '{$ZABBIX.MCP.SERVER.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the Zabbix servers configured in the MCP server.'
+          item_prototypes:
+            - uuid: 611adb931bea467cae272b017df2b6fb
+              name: 'Zabbix server [{#SERVER}]: Failed API requests, in %'
+              type: CALCULATED
+              key: 'zabbix.mcp.metrics.server.requests.failed.pct[{#SERVER}]'
+              value_type: FLOAT
+              units: '%'
+              params: '100*avg(//zabbix.mcp.metrics.server.requests.failed.rate[{#SERVER}],10m)/(avg(//zabbix.mcp.metrics.server.requests.rate[{#SERVER}],10m)+(avg(//zabbix.mcp.metrics.server.requests.rate[{#SERVER}],10m)=0))'
+              description: 'The share of requests to the API of this Zabbix server that failed in the last 10 minutes. 0 when there were none.'
+              preprocessing:
+                - type: CHECK_NOT_SUPPORTED
+                  parameters:
+                    - '0'
+                    - 'not enough data'
+              tags:
+                - tag: component
+                  value: zabbix-api
+                - tag: server
+                  value: '{#SERVER}'
+              trigger_prototypes:
+                - uuid: deb1b2818b224b39a23492344601fd9c
+                  expression: 'min(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.server.requests.failed.pct[{#SERVER}],10m)>{$ZABBIX.MCP.SERVER.FAILED.PCT.MAX.WARN}'
+                  name: 'Zabbix MCP: Zabbix server [{#SERVER}]: API requests fail'
+                  event_name: 'Zabbix MCP: Zabbix server [{#SERVER}]: API requests fail (over {$ZABBIX.MCP.SERVER.FAILED.PCT.MAX.WARN}% for 10m)'
+                  opdata: 'Failed: {ITEM.LASTVALUE1}'
+                  priority: AVERAGE
+                  description: 'Most requests to the API of this Zabbix server fail: it is unreachable, refuses the credentials, or answers with errors. The log of the MCP server names the reason.'
+                  tags:
+                    - tag: scope
+                      value: availability
+            - uuid: 2691a548e6124ea9b5bc12dcdd12ee96
+              name: 'Zabbix server [{#SERVER}]: Failed API requests per minute'
+              type: DEPENDENT
+              key: 'zabbix.mcp.metrics.server.requests.failed.rate[{#SERVER}]'
+              value_type: FLOAT
+              units: '!cpm'
+              description: 'Requests to the API of this Zabbix server that failed, per minute: no answer, or an error of the API.'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'zabbix_mcp_zabbix_api_requests_total{server="{#SERVER}",result="error"}'
+                    - function
+                    - sum
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '0'
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '60'
+              master_item:
+                key: zabbix.mcp.metrics.get
+              tags:
+                - tag: component
+                  value: zabbix-api
+                - tag: server
+                  value: '{#SERVER}'
+            - uuid: 895cb1f99b534ad48963d3e9e83e89f4
+              name: 'Zabbix server [{#SERVER}]: API requests per minute'
+              type: DEPENDENT
+              key: 'zabbix.mcp.metrics.server.requests.rate[{#SERVER}]'
+              value_type: FLOAT
+              units: '!cpm'
+              description: 'Requests the MCP server made to the API of this Zabbix server for its clients, per minute.'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'zabbix_mcp_zabbix_api_requests_total{server="{#SERVER}"}'
+                    - function
+                    - sum
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '0'
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '60'
+              master_item:
+                key: zabbix.mcp.metrics.get
+              tags:
+                - tag: component
+                  value: zabbix-api
+                - tag: server
+                  value: '{#SERVER}'
+          master_item:
+            key: zabbix.mcp.metrics.get
+          lld_macro_paths:
+            - lld_macro: '{#SERVER}'
+              path: $.labels.server
+          preprocessing:
+            - type: PROMETHEUS_TO_JSON
+              parameters:
+                - 'zabbix_mcp_zabbix_api_requests_total{result="ok"}'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: 340c17e423fe471fa14f5e3cab358512
+          name: 'Setting choice discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.metrics.setting.choice.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#NAME}'
+                value: '{$ZABBIX.MCP.SETTING.NAME.MATCHES}'
+              - macro: '{#NAME}'
+                value: '{$ZABBIX.MCP.SETTING.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the choices in the settings of the MCP server: transport, log level and the like. Needs Zabbix MCP Server 1.51.'
+          item_prototypes:
+            - uuid: 5671ade21c0a47979d7033cfb28b3199
+              name: 'Setting choice [{#KIND}: {#NAME}]: {#SETTING}'
+              type: DEPENDENT
+              key: 'zabbix.mcp.metrics.setting.choice[{#KIND},{#NAME},{#SETTING}]'
+              value_type: CHAR
+              description: 'What is chosen now; "not set" when the setting is left empty.'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'zabbix_mcp_setting_info{kind="{#KIND}",name="{#NAME}",setting="{#SETTING}"}'
+                    - label
+                    - value
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: zabbix.mcp.metrics.get
+              tags:
+                - tag: component
+                  value: choice
+                - tag: kind
+                  value: '{#KIND}'
+                - tag: setting
+                  value: '{#SETTING}'
+              trigger_prototypes:
+                - uuid: 918a5dd2171c4c109d2a5697460d56b9
+                  expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.setting.choice[{#KIND},{#NAME},{#SETTING}],#1)<>last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.setting.choice[{#KIND},{#NAME},{#SETTING}],#2)'
+                  name: 'Zabbix MCP: Setting choice [{#KIND}: {#NAME}]: {#SETTING} has changed'
+                  event_name: 'Zabbix MCP: Setting choice [{#KIND}: {#NAME}]: {#SETTING} has changed (now: {ITEM.VALUE})'
+                  priority: INFO
+                  description: 'Somebody changed this in the settings of the MCP server. The audit log in its admin portal says who. Acknowledge to close the problem manually.'
+                  manual_close: 'YES'
+                  tags:
+                    - tag: scope
+                      value: notice
+          master_item:
+            key: zabbix.mcp.metrics.get
+          lld_macro_paths:
+            - lld_macro: '{#KIND}'
+              path: $.labels.kind
+            - lld_macro: '{#NAME}'
+              path: $.labels.name
+            - lld_macro: '{#SETTING}'
+              path: $.labels.setting
+          preprocessing:
+            - type: PROMETHEUS_TO_JSON
+              parameters:
+                - zabbix_mcp_setting_info
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: 784b9b461cca4a75b464f9411bfc4f09
+          name: 'Setting discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.metrics.setting.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#NAME}'
+                value: '{$ZABBIX.MCP.SETTING.NAME.MATCHES}'
+              - macro: '{#NAME}'
+                value: '{$ZABBIX.MCP.SETTING.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the switches in the settings of the MCP server, of its MCP tokens, OAuth clients and Zabbix servers. Needs Zabbix MCP Server 1.51.'
+          item_prototypes:
+            - uuid: 01ad466d84054430bc00b76312d61684
+              name: 'Setting [{#KIND}: {#NAME}]: {#SETTING}'
+              type: DEPENDENT
+              key: 'zabbix.mcp.metrics.setting[{#KIND},{#NAME},{#SETTING}]'
+              description: 'Whether this is switched on. Enabled always means that something is allowed or active: "write" is the opposite of the read-only mode. {#KIND}: the MCP server itself (server), an MCP token, an OAuth client or a Zabbix server behind it (zabbix).'
+              valuemap:
+                name: 'Setting state'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'zabbix_mcp_setting_enabled{kind="{#KIND}",name="{#NAME}",setting="{#SETTING}"}'
+                    - value
+                    - ''
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: zabbix.mcp.metrics.get
+              tags:
+                - tag: component
+                  value: setting
+                - tag: kind
+                  value: '{#KIND}'
+                - tag: setting
+                  value: '{#SETTING}'
+              trigger_prototypes:
+                - uuid: 471dcf2fd8654293ab41430353b7a8d9
+                  expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.setting[{#KIND},{#NAME},{#SETTING}],#1)<>last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.setting[{#KIND},{#NAME},{#SETTING}],#2)'
+                  name: 'Zabbix MCP: Setting [{#KIND}: {#NAME}]: {#SETTING} has changed'
+                  event_name: 'Zabbix MCP: Setting [{#KIND}: {#NAME}]: {#SETTING} has changed (now: {ITEM.VALUE})'
+                  priority: INFO
+                  description: 'Somebody switched this on or off. The audit log in the admin portal of the MCP server says who. Acknowledge to close the problem manually.'
+                  manual_close: 'YES'
+                  tags:
+                    - tag: scope
+                      value: notice
+          master_item:
+            key: zabbix.mcp.metrics.get
+          lld_macro_paths:
+            - lld_macro: '{#KIND}'
+              path: $.labels.kind
+            - lld_macro: '{#NAME}'
+              path: $.labels.name
+            - lld_macro: '{#SETTING}'
+              path: $.labels.setting
+          preprocessing:
+            - type: PROMETHEUS_TO_JSON
+              parameters:
+                - zabbix_mcp_setting_enabled
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: 4e1e80ccac8542028b3a927f17af988e
+          name: 'Setting value discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.metrics.setting.value.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#NAME}'
+                value: '{$ZABBIX.MCP.SETTING.NAME.MATCHES}'
+              - macro: '{#NAME}'
+                value: '{$ZABBIX.MCP.SETTING.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the limits and lifetimes in the settings of the MCP server. Needs Zabbix MCP Server 1.51.'
+          item_prototypes:
+            - uuid: b656a946a3424b44b8e76f07df073f67
+              name: 'Setting value [{#KIND}: {#NAME}]: {#SETTING}'
+              type: DEPENDENT
+              key: 'zabbix.mcp.metrics.setting.value[{#KIND},{#NAME},{#SETTING}]'
+              value_type: FLOAT
+              description: 'A limit or a lifetime as it is in force now. The name of the setting says the unit where there is one (seconds, days, chars); the others are counts.'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'zabbix_mcp_setting_value{kind="{#KIND}",name="{#NAME}",setting="{#SETTING}"}'
+                    - value
+                    - ''
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: zabbix.mcp.metrics.get
+              tags:
+                - tag: component
+                  value: limit
+                - tag: kind
+                  value: '{#KIND}'
+                - tag: setting
+                  value: '{#SETTING}'
+              trigger_prototypes:
+                - uuid: 5e091fa9a66040b0a61499f843c9ce4e
+                  expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.setting.value[{#KIND},{#NAME},{#SETTING}],#1)<>last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.setting.value[{#KIND},{#NAME},{#SETTING}],#2)'
+                  name: 'Zabbix MCP: Setting value [{#KIND}: {#NAME}]: {#SETTING} has changed'
+                  event_name: 'Zabbix MCP: Setting value [{#KIND}: {#NAME}]: {#SETTING} has changed (now: {ITEM.VALUE})'
+                  priority: INFO
+                  description: 'Somebody changed this in the settings of the MCP server. The audit log in its admin portal says who. Acknowledge to close the problem manually.'
+                  manual_close: 'YES'
+                  tags:
+                    - tag: scope
+                      value: notice
+          master_item:
+            key: zabbix.mcp.metrics.get
+          lld_macro_paths:
+            - lld_macro: '{#KIND}'
+              path: $.labels.kind
+            - lld_macro: '{#NAME}'
+              path: $.labels.name
+            - lld_macro: '{#SETTING}'
+              path: $.labels.setting
+          preprocessing:
+            - type: PROMETHEUS_TO_JSON
+              parameters:
+                - zabbix_mcp_setting_value
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: 447fe0f26e644de29099c59bbf2aa262
+          name: 'Telemetry delivery discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.metrics.telemetry.discovery
+          description: 'Discovers what the MCP server sends to an OpenTelemetry collector: traces, metrics, logs. Empty while its telemetry is switched off.'
+          item_prototypes:
+            - uuid: c96f5ada09704836b6f12d2551b8e04e
+              name: 'Telemetry [{#SIGNAL}]: Delivery'
+              type: DEPENDENT
+              key: 'zabbix.mcp.metrics.telemetry.delivery[{#SIGNAL}]'
+              description: 'Whether the last export reached the collector.'
+              valuemap:
+                name: 'Service state'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'zabbix_mcp_telemetry_delivery_up{signal="{#SIGNAL}"}'
+                    - value
+                    - ''
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: zabbix.mcp.metrics.get
+              tags:
+                - tag: component
+                  value: telemetry
+                - tag: signal
+                  value: '{#SIGNAL}'
+              trigger_prototypes:
+                - uuid: 2bc0c0eb4b8844fcb52358f7be53ab32
+                  expression: |
+                    max(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.telemetry.delivery[{#SIGNAL}],5m)=0
+                    and count(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.telemetry.delivery[{#SIGNAL}],5m:now-5m,"eq",0)>0
+                  name: 'Zabbix MCP: Telemetry [{#SIGNAL}] does not reach the collector'
+                  event_name: 'Zabbix MCP: Telemetry [{#SIGNAL}] does not reach the collector (for 5m)'
+                  priority: WARNING
+                  description: 'All delivery samples in the last five minutes failed, with at least one failure in the preceding five minutes. This avoids an alert on the first failure after a gap. Check the MCP server log, collector availability, endpoint, protocol and certificates.'
+                  tags:
+                    - tag: scope
+                      value: availability
+            - uuid: 3b0ea38bfc284f93b107a50481da191a
+              name: 'Telemetry [{#SIGNAL}]: Sent over'
+              type: DEPENDENT
+              key: 'zabbix.mcp.metrics.telemetry.transport[{#SIGNAL}]'
+              value_type: CHAR
+              description: 'How it is sent: http, https, grpc or grpc+tls (gRPC with TLS); none when telemetry is switched on but could not start.'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'zabbix_mcp_telemetry_delivery_up{signal="{#SIGNAL}"}'
+                    - label
+                    - transport
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: zabbix.mcp.metrics.get
+              tags:
+                - tag: component
+                  value: telemetry
+                - tag: signal
+                  value: '{#SIGNAL}'
+          master_item:
+            key: zabbix.mcp.metrics.get
+          lld_macro_paths:
+            - lld_macro: '{#SIGNAL}'
+              path: $.labels.signal
+          preprocessing:
+            - type: PROMETHEUS_TO_JSON
+              parameters:
+                - zabbix_mcp_telemetry_delivery_up
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: 7fe00729acd74deab6df03429d640216
+          name: 'MCP token expiry discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.metrics.token.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#TOKEN}'
+                value: '{$ZABBIX.MCP.TOKEN.NAME.MATCHES}'
+              - macro: '{#TOKEN}'
+                value: '{$ZABBIX.MCP.TOKEN.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the MCP tokens that have an expiry date.'
+          item_prototypes:
+            - uuid: 1253642fad6f48989747bd937f8d5bfc
+              name: 'MCP token [{#TOKEN}]: Expires on'
+              type: DEPENDENT
+              key: 'zabbix.mcp.metrics.token.expiry[{#TOKEN}]'
+              trends: '0'
+              units: unixtime
+              description: 'When this MCP token expires. The client that uses it stops working then.'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'zabbix_mcp_token_expiry_timestamp_seconds{token="{#TOKEN}"}'
+                    - value
+                    - ''
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: zabbix.mcp.metrics.get
+              tags:
+                - tag: component
+                  value: token
+                - tag: token
+                  value: '{#TOKEN}'
+              trigger_prototypes:
+                - uuid: b839e94bd5414cfd836d9051487f187c
+                  expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.token.expiry[{#TOKEN}])-now()<{$ZABBIX.MCP.TOKEN.EXPIRY.WARN}*86400'
+                  name: 'Zabbix MCP: MCP token [{#TOKEN}] expires soon'
+                  event_name: 'Zabbix MCP: MCP token [{#TOKEN}] expires soon (in less than {$ZABBIX.MCP.TOKEN.EXPIRY.WARN} days)'
+                  opdata: 'Expires on: {ITEM.LASTVALUE1}'
+                  priority: WARNING
+                  description: 'The MCP token expires soon or has expired, and the client that uses it stops working. Create a new one in the admin portal (MCP Tokens), give it to the client and revoke the old one. Acknowledge to close the problem manually.'
+                  manual_close: 'YES'
+                  tags:
+                    - tag: scope
+                      value: notice
+          master_item:
+            key: zabbix.mcp.metrics.get
+          lld_macro_paths:
+            - lld_macro: '{#TOKEN}'
+              path: $.labels.token
+          preprocessing:
+            - type: PROMETHEUS_TO_JSON
+              parameters:
+                - zabbix_mcp_token_expiry_timestamp_seconds
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: 76702fc54a8e49fa9c8edc53aeeca101
+          name: 'Tool discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.metrics.tool.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#TOOL}'
+                value: '{$ZABBIX.MCP.TOOL.NAME.MATCHES}'
+              - macro: '{#TOOL}'
+                value: '{$ZABBIX.MCP.TOOL.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the tools that have been called since the MCP server started.'
+          item_prototypes:
+            - uuid: a7c3671f4e984483aeb69b1dfc48de92
+              name: 'Tool [{#TOOL}]: Calls per minute'
+              type: DEPENDENT
+              key: 'zabbix.mcp.metrics.tool.calls.rate[{#TOOL}]'
+              value_type: FLOAT
+              units: '!cpm'
+              description: 'Calls of this tool, per minute.'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'zabbix_mcp_tool_duration_seconds_count{tool="{#TOOL}"}'
+                    - value
+                    - ''
+                  error_handler: DISCARD_VALUE
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '60'
+              master_item:
+                key: zabbix.mcp.metrics.get
+              tags:
+                - tag: component
+                  value: tool
+                - tag: tool
+                  value: '{#TOOL}'
+            - uuid: 82222a707b854a9f95b716daa0ca1e5d
+              name: 'Tool [{#TOOL}]: Busy time per minute'
+              type: DEPENDENT
+              key: 'zabbix.mcp.metrics.tool.duration.rate[{#TOOL}]'
+              value_type: FLOAT
+              units: s
+              description: 'How many seconds the calls of this tool take per minute. The duration of one call is calculated from it.'
+              preprocessing:
+                - type: PROMETHEUS_PATTERN
+                  parameters:
+                    - 'zabbix_mcp_tool_duration_seconds_sum{tool="{#TOOL}"}'
+                    - value
+                    - ''
+                  error_handler: DISCARD_VALUE
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '60'
+              master_item:
+                key: zabbix.mcp.metrics.get
+              tags:
+                - tag: component
+                  value: tool
+                - tag: tool
+                  value: '{#TOOL}'
+            - uuid: 3c2a1ee783574c02ab5646cd70039f99
+              name: 'Tool [{#TOOL}]: Duration'
+              type: CALCULATED
+              key: 'zabbix.mcp.metrics.tool.duration[{#TOOL}]'
+              value_type: FLOAT
+              units: s
+              params: 'avg(//zabbix.mcp.metrics.tool.duration.rate[{#TOOL}],5m)/avg(//zabbix.mcp.metrics.tool.calls.rate[{#TOOL}],5m)'
+              description: 'How long a call of this tool took on average in the last 5 minutes. No value while nobody calls it.'
+              preprocessing:
+                - type: CHECK_NOT_SUPPORTED
+                  parameters:
+                    - '-1'
+              tags:
+                - tag: component
+                  value: tool
+                - tag: tool
+                  value: '{#TOOL}'
+              trigger_prototypes:
+                - uuid: ffdcc89c364c43e5911c1aa97c8f87c9
+                  expression: 'min(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.tool.duration[{#TOOL}],10m)>{$ZABBIX.MCP.TOOL.DURATION.MAX.WARN:"{#TOOL}"}'
+                  name: 'Zabbix MCP: Tool [{#TOOL}]: Calls are slow'
+                  event_name: 'Zabbix MCP: Tool [{#TOOL}]: Calls are slow (over {$ZABBIX.MCP.TOOL.DURATION.MAX.WARN:"{#TOOL}"}s for 10m)'
+                  opdata: 'Duration: {ITEM.LASTVALUE1}'
+                  priority: WARNING
+                  description: 'Calls of this tool take long. Usually the Zabbix API behind it is slow, or the calls ask for a lot of data. The limit can be set per tool with a context: {$ZABBIX.MCP.TOOL.DURATION.MAX.WARN:"report_generate"}.'
+                  manual_close: 'YES'
+                  tags:
+                    - tag: scope
+                      value: performance
+          master_item:
+            key: zabbix.mcp.metrics.get
+          lld_macro_paths:
+            - lld_macro: '{#TOOL}'
+              path: $.labels.tool
+          preprocessing:
+            - type: PROMETHEUS_TO_JSON
+              parameters:
+                - zabbix_mcp_tool_duration_seconds_count
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: 5fbf878a2c0447a5a6d70b21e922efbd
+          name: 'OAuth discovery'
+          type: SCRIPT
+          key: zabbix.mcp.oauth.discovery
+          delay: 1h
+          params: |
+            var url = JSON.parse(value).url.replace(/\/+$/, '');
+
+            return JSON.stringify(url === '' ? [] : [{'{#SINGLETON}': '', '{#URL}': url}]);
+
+          description: 'Discovers the OAuth check when {$ZABBIX.MCP.OAUTH.URL} is set, once an hour. Nothing is requested here; the OAuth metadata is checked by the discovered item.'
+          item_prototypes:
+            - uuid: 9d0cecb358534ed480e989084284a6da
+              name: 'OAuth: Status'
+              type: HTTP_AGENT
+              key: 'zabbix.mcp.oauth.status[{#SINGLETON}]'
+              trends: '0'
+              description: |
+                Whether `{#URL}/.well-known/oauth-authorization-server` serves the OAuth metadata that MCP clients such as claude.ai or ChatGPT read before they sign in, and whether it names `{#URL}` as its issuer, which the clients require.
+
+                Possible values:
+                0 - Not available
+                1 - OK
+                2 - Issuer mismatch
+
+              valuemap:
+                name: 'Zabbix MCP OAuth status'
+              preprocessing:
+                - type: CHECK_NOT_SUPPORTED
+                  parameters:
+                    - '-1'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '0'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var expected = '{$ZABBIX.MCP.OAUTH.URL}'.replace(/\/+$/, '').toLowerCase(),
+                          meta;
+
+                      try {
+                        meta = JSON.parse(value);
+                      }
+                      catch (error) {
+                        return 0;
+                      }
+
+                      if (!meta.authorization_endpoint || !meta.token_endpoint) {
+                        return 0;
+                      }
+
+                      return String(meta.issuer).replace(/\/+$/, '').toLowerCase() === expected ? 1 : 2;
+
+              timeout: '{$ZABBIX.MCP.TIMEOUT}'
+              url: '{#URL}/.well-known/oauth-authorization-server'
+              http_proxy: '{$ZABBIX.MCP.HTTP.PROXY}'
+              verify_peer: 'YES'
+              verify_host: 'YES'
+              tags:
+                - tag: component
+                  value: oauth
+                - tag: endpoint
+                  value: oauth
+              trigger_prototypes:
+                - uuid: a67af22dfffa4f22af90a83fe32f1c46
+                  expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.oauth.status[{#SINGLETON}])=2'
+                  name: 'Zabbix MCP: OAuth issuer does not match the URL'
+                  priority: AVERAGE
+                  description: 'The OAuth metadata at `{#URL}` names another issuer, and MCP clients refuse to sign in with it. `[server].public_url` of the MCP server has to be the address the clients use, `{#URL}`.'
+                  tags:
+                    - tag: scope
+                      value: availability
+                - uuid: cedd64703cd04848bf699b0adbcd2735
+                  expression: 'count(/initMAX Zabbix MCP by HTTP/zabbix.mcp.oauth.status[{#SINGLETON}],#3,"eq",0)=3'
+                  name: 'Zabbix MCP: OAuth metadata is not available'
+                  priority: AVERAGE
+                  description: '`{#URL}/.well-known/oauth-authorization-server` has not answered with OAuth metadata three times in a row, so MCP clients that sign in with OAuth cannot connect. Check `[oauth]` in the MCP server configuration and the reverse proxy or tunnel in front of it.'
+                  dependencies:
+                    - name: 'Zabbix MCP: Service is down'
+                      expression: 'count(/initMAX Zabbix MCP by HTTP/zabbix.mcp.ping,#3,"eq",0)=3'
+                  tags:
+                    - tag: scope
+                      value: availability
+          parameters:
+            - name: url
+              value: '{$ZABBIX.MCP.OAUTH.URL}'
+        - uuid: f2253d1fbf8642ec8c11bb2a25a2b50a
+          name: 'Zabbix server discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.server.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#SERVER}'
+                value: '{$ZABBIX.MCP.SERVER.NAME.MATCHES}'
+              - macro: '{#SERVER}'
+                value: '{$ZABBIX.MCP.SERVER.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the Zabbix servers configured in the MCP server that the MCP token may use.'
+          item_prototypes:
+            - uuid: 6eda9c791e3c48e0985642bb5a8c0043
+              name: 'Zabbix server [{#SERVER}]: API token expires on'
+              type: DEPENDENT
+              key: 'zabbix.mcp.server.api_token.expiry[{#SERVER}]'
+              trends: '0'
+              units: unixtime
+              description: 'When the Zabbix API token the MCP server uses for this Zabbix server expires. 0 means it never expires. No value while Zabbix does not tell, for example on Zabbix older than 5.4.'
+              preprocessing:
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var expires = JSON.parse(value).api_token_expires_at;
+
+                      if (expires === 'never') {
+                        return JSON.stringify({value: 0});
+                      }
+                      if (!expires) {
+                        return '{}';
+                      }
+
+                      return JSON.stringify({value: Math.floor(Date.parse(expires) / 1000)});
+
+                - type: JSONPATH
+                  parameters:
+                    - $.value
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 6h
+              master_item:
+                key: 'zabbix.mcp.server.get[{#SERVER}]'
+              tags:
+                - tag: component
+                  value: zabbix-server
+                - tag: server
+                  value: '{#SERVER}'
+              trigger_prototypes:
+                - uuid: ec7b0f4ba7c3415390d9814ef144cd3d
+                  expression: |
+                    last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.server.api_token.expiry[{#SERVER}])>0
+                    and (last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.server.api_token.expiry[{#SERVER}])-now())/86400<{$ZABBIX.MCP.API.TOKEN.EXPIRY.WARN}
+
+                  name: 'Zabbix MCP: Zabbix server [{#SERVER}]: API token expires soon'
+                  event_name: 'Zabbix MCP: Zabbix server [{#SERVER}]: API token expires soon (in less than {$ZABBIX.MCP.API.TOKEN.EXPIRY.WARN} days)'
+                  opdata: 'Expires on: {ITEM.LASTVALUE1}'
+                  priority: WARNING
+                  description: 'The Zabbix API token the MCP server uses for this Zabbix server expires soon. Create a new one and set it in the MCP admin portal (Servers) before the old one stops working.'
+                  dependencies:
+                    - name: 'Zabbix MCP: Zabbix server [{#SERVER}]: Status is not OK'
+                      expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.server.status[{#SERVER}])>=2'
+                  tags:
+                    - tag: scope
+                      value: notice
+            - uuid: c798b5606ca84d819f1f7ababfd2de9f
+              name: 'Zabbix server [{#SERVER}]: Get data'
+              type: DEPENDENT
+              key: 'zabbix.mcp.server.get[{#SERVER}]'
+              history: '0'
+              value_type: TEXT
+              description: 'The health of this Zabbix server as the MCP server last checked it.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$.zabbix_servers["{#SERVER}"]'
+              master_item:
+                key: zabbix.mcp.health.get
+              tags:
+                - tag: component
+                  value: raw
+                - tag: server
+                  value: '{#SERVER}'
+            - uuid: 75f151ffd3564a6dbd1c772c0606b77b
+              name: 'Zabbix server [{#SERVER}]: Failure reason'
+              type: DEPENDENT
+              key: 'zabbix.mcp.server.reason[{#SERVER}]'
+              value_type: CHAR
+              description: 'Why the last check of this Zabbix server failed, in the words of the MCP server. Empty while the check succeeds.'
+              preprocessing:
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var server = JSON.parse(value);
+
+                      if (server.status === 'ok') {
+                        return '';
+                      }
+
+                      return server.reason_text || server.reason || '';
+
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: 'zabbix.mcp.server.get[{#SERVER}]'
+              tags:
+                - tag: component
+                  value: zabbix-server
+                - tag: server
+                  value: '{#SERVER}'
+            - uuid: 1e6774672c32408196ac623b72e39ea8
+              name: 'Zabbix server [{#SERVER}]: Response time'
+              type: DEPENDENT
+              key: 'zabbix.mcp.server.response_time[{#SERVER}]'
+              value_type: FLOAT
+              units: s
+              description: 'How long the Zabbix API took to answer `apiinfo.version` in the last check.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.response_ms
+                  error_handler: DISCARD_VALUE
+                - type: MULTIPLIER
+                  parameters:
+                    - '0.001'
+              master_item:
+                key: 'zabbix.mcp.server.get[{#SERVER}]'
+              tags:
+                - tag: component
+                  value: zabbix-server
+                - tag: server
+                  value: '{#SERVER}'
+              trigger_prototypes:
+                - uuid: 729e2fe0e99d47889d52edfef7b45c19
+                  expression: 'min(/initMAX Zabbix MCP by HTTP/zabbix.mcp.server.response_time[{#SERVER}],5m)>{$ZABBIX.MCP.API.RESPONSE_TIME.MAX.WARN}'
+                  name: 'Zabbix MCP: Zabbix server [{#SERVER}]: Response time is too high'
+                  event_name: 'Zabbix MCP: Zabbix server [{#SERVER}]: Response time is too high (over {$ZABBIX.MCP.API.RESPONSE_TIME.MAX.WARN}s for 5m)'
+                  opdata: 'Current response time: {ITEM.LASTVALUE1}'
+                  priority: WARNING
+                  description: 'The Zabbix API answers the MCP server slowly, so every tool call that uses this Zabbix server is slow too. Acknowledge to close the problem manually.'
+                  manual_close: 'YES'
+                  dependencies:
+                    - name: 'Zabbix MCP: Zabbix server [{#SERVER}]: Status is not OK'
+                      expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.server.status[{#SERVER}])>=2'
+                  tags:
+                    - tag: scope
+                      value: performance
+            - uuid: 4a3f90a9b0ea4059a1909efb59976ab2
+              name: 'Zabbix server [{#SERVER}]: Status'
+              type: DEPENDENT
+              key: 'zabbix.mcp.server.status[{#SERVER}]'
+              trends: '0'
+              description: |
+                The result of the last check of this Zabbix server: does its API answer, and does it accept the credentials configured in the MCP server.
+
+                Possible values:
+                0 - OK
+                1 - Unknown, not checked yet
+                2 - Error, the API answers with an error or not like a Zabbix API
+                3 - Authentication failed, the credentials are refused or the API token has expired
+                4 - Unreachable, name resolution, connection, TLS or timeout
+
+              valuemap:
+                name: 'Zabbix server check status'
+              preprocessing:
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var states = {
+                        'ok': 0,
+                        'unknown': 1,
+                        'error': 2,
+                        'auth_failed': 3,
+                        'unreachable': 4
+                      };
+                      var status = JSON.parse(value).status;
+
+                      return (status in states) ? states[status] : 2;
+
+              master_item:
+                key: 'zabbix.mcp.server.get[{#SERVER}]'
+              tags:
+                - tag: component
+                  value: zabbix-server
+                - tag: server
+                  value: '{#SERVER}'
+              trigger_prototypes:
+                - uuid: 43c1169b24474cef9e0bedd0ec0cd1c7
+                  expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.server.status[{#SERVER}])>=2'
+                  name: 'Zabbix MCP: Zabbix server [{#SERVER}]: Status is not OK'
+                  opdata: 'Current status: {ITEM.LASTVALUE1}'
+                  priority: AVERAGE
+                  description: 'The MCP server cannot use this Zabbix server: its API is unreachable, refuses the configured credentials (an expired API token included) or answers with errors. The item "Zabbix server [{#SERVER}]: Failure reason" says why.'
+                  dependencies:
+                    - name: 'Zabbix MCP: No Zabbix server is working'
+                      expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.health)=2'
+                  tags:
+                    - tag: scope
+                      value: availability
+            - uuid: 66d7393f7db448f9b2aca47935144066
+              name: 'Zabbix server [{#SERVER}]: Version'
+              type: DEPENDENT
+              key: 'zabbix.mcp.server.version[{#SERVER}]'
+              value_type: CHAR
+              description: 'The Zabbix version the API of this Zabbix server reports.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.zabbix_version
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1d
+              master_item:
+                key: 'zabbix.mcp.server.get[{#SERVER}]'
+              tags:
+                - tag: component
+                  value: zabbix-server
+                - tag: server
+                  value: '{#SERVER}'
+          master_item:
+            key: zabbix.mcp.health.get
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var servers = JSON.parse(value).zabbix_servers;
+
+                  if (typeof servers !== 'object' || servers === null) {
+                    throw 'The answer has no server details: the MCP token is missing or not accepted.';
+                  }
+
+                  return JSON.stringify(Object.keys(servers).map(function (name) {
+                    return {'{#SERVER}': name};
+                  }));
+
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+      tags:
+        - tag: class
+          value: software
+        - tag: target
+          value: initmax
+        - tag: target
+          value: zabbix-mcp
+      macros:
+        - macro: '{$ZABBIX.MCP.API.RESPONSE_TIME.MAX.WARN}'
+          value: '3'
+          description: 'The response time of a Zabbix API, in seconds, above which the MCP server is considered slow.'
+          config:
+            type: TEXT
+            priority: '14'
+            section_name: Thresholds
+            label: 'Slow Zabbix API, in seconds'
+            description: 'Response time of a Zabbix API, in seconds, above which the MCP server is considered slow.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.API.TOKEN.EXPIRY.WARN}'
+          value: '14'
+          description: 'The number of days before a Zabbix API token of the MCP server expires when a warning is raised.'
+          config:
+            type: TEXT
+            priority: '19'
+            section_name: Thresholds
+            label: 'Days before a Zabbix API token expires'
+            description: 'Number of days before a Zabbix API token of the MCP server expires when a warning is raised.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.AUTH.REFUSED.MAX.WARN}'
+          value: '5'
+          description: 'The number of requests with a refused token per minute above which a warning is raised.'
+          config:
+            type: TEXT
+            priority: '16'
+            section_name: Thresholds
+            label: 'Requests with a refused token per minute'
+            description: 'Number of requests with a refused token per minute above which a warning is raised.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.CALLS.FAILED.MIN.COUNT}'
+          value: '20'
+          description: 'The number of tool calls in 10 minutes below which failed calls do not raise a warning.'
+          config:
+            type: TEXT
+            priority: '11'
+            section_name: Thresholds
+            label: 'Tool calls needed before failures count'
+            description: 'Number of tool calls in 10 minutes below which failed calls do not raise a warning.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.CALLS.FAILED.PCT.MAX.WARN}'
+          value: '50'
+          description: 'The share of failed tool calls, in percent, above which a warning is raised.'
+          config:
+            type: TEXT
+            priority: '10'
+            section_name: Thresholds
+            label: 'Failed tool calls, in %'
+            description: 'Share of failed tool calls, in percent, above which a warning is raised.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.CHECK.RESPONSE_TIME.MAX.WARN}'
+          value: '5'
+          description: 'The response time of the tool call in the MCP check, in seconds, above which tool calls are considered slow.'
+          config:
+            type: TEXT
+            priority: '13'
+            section_name: Thresholds
+            label: 'Slow MCP check, in seconds'
+            description: 'Response time of the tool call in the MCP check, in seconds, above which tool calls are considered slow.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.CHECK.TLS.VERIFY}'
+          value: '0'
+          description: 'Set to 1 to require HTTPS and verify the certificate chain and hostname for the scripted MCP check. The default 0 skips verification for this check only. HTTP agent items always verify HTTPS certificates.'
+          config:
+            type: CHECKBOX
+            priority: '6'
+            label: 'Verify TLS for the MCP check'
+            description: 'Require HTTPS and verify the certificate and hostname before the scripted check sends the MCP token. Recommended for remote connections.'
+            options:
+              - checked: '1'
+                unchecked: '0'
+        - macro: '{$ZABBIX.MCP.CLIENT.NAME.MATCHES}'
+          value: '.*'
+          description: 'Filter of discoverable MCP clients by the name of their token or OAuth client.'
+          config:
+            type: TEXT
+            priority: '20'
+            section_name: Filters
+            label: 'MCP clients to discover'
+            description: 'Filter of discoverable MCP clients by the name of their token or OAuth client.'
+        - macro: '{$ZABBIX.MCP.CLIENT.NAME.NOT_MATCHES}'
+          value: CHANGE_IF_NEEDED
+          description: 'Filter to exclude discovered MCP clients by the name of their token or OAuth client.'
+          config:
+            type: TEXT
+            priority: '21'
+            section_name: Filters
+            label: 'MCP clients to leave out'
+            description: 'Filter to exclude discovered MCP clients by the name of their token or OAuth client.'
+        - macro: '{$ZABBIX.MCP.HEALTH.CHECK.AGE.MAX.WARN}'
+          value: '300'
+          description: 'The age of the last Zabbix server check, in seconds, above which the checks are considered stalled. Keep it above `health_check_interval` of the MCP server.'
+          config:
+            type: TEXT
+            priority: '17'
+            section_name: Thresholds
+            label: 'Age of the last Zabbix server check, in seconds'
+            description: 'Age of the last Zabbix server check, in seconds, above which the checks are considered stalled. Keep it above `health_check_interval` of the MCP server.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.HTTP.PROXY}'
+          description: 'The HTTP proxy for the requests of this template, to the MCP server and to GitHub. Empty means no proxy. Example: http://proxy.example.com:3128'
+          config:
+            type: TEXT
+            priority: '31'
+            section_name: Other
+            label: 'HTTP proxy'
+            description: 'HTTP proxy for the requests of this template, to the MCP server and to GitHub. Empty means no proxy. Example: http://proxy.example.com:3128'
+        - macro: '{$ZABBIX.MCP.OAUTH.URL}'
+          description: 'The base URL MCP clients sign in to with OAuth, usually the same as {$ZABBIX.MCP.PUBLIC.URL}: https://mcp.example.com. Empty: OAuth is not checked.'
+          config:
+            type: TEXT
+            priority: '4'
+            label: 'OAuth URL'
+            description: 'Base URL MCP clients sign in to with OAuth, usually the same as {$ZABBIX.MCP.PUBLIC.URL}: https://mcp.example.com. Empty: OAuth is not checked.'
+        - macro: '{$ZABBIX.MCP.PORTAL.URL}'
+          description: 'The base URL of the admin portal, for example https://mcp.example.com:9090. Empty: the admin portal is not monitored.'
+          config:
+            type: TEXT
+            priority: '5'
+            label: 'URL of the admin portal'
+            description: 'Base URL of the admin portal, for example https://mcp.example.com:9090. Empty: the admin portal is not monitored.'
+        - macro: '{$ZABBIX.MCP.PUBLIC.URL}'
+          description: 'The URL MCP clients use when it differs from {$ZABBIX.MCP.URL}, for example behind a reverse proxy or a tunnel: https://mcp.example.com. Empty: not monitored.'
+          config:
+            type: TEXT
+            priority: '3'
+            label: 'Public URL of the MCP server'
+            description: 'URL MCP clients use when it differs from {$ZABBIX.MCP.URL}, for example behind a reverse proxy or a tunnel: https://mcp.example.com. Empty: not monitored.'
+        - macro: '{$ZABBIX.MCP.RELEASE.URL}'
+          value: 'https://api.github.com/repos/initMAX/zabbix-mcp-server/releases/latest'
+          description: 'Where the latest release of the MCP server is read from.'
+          config:
+            type: TEXT
+            priority: '32'
+            section_name: Other
+            label: 'Where the latest release is read from'
+            description: 'Where the latest release of the MCP server is read from.'
+        - macro: '{$ZABBIX.MCP.SERVER.FAILED.PCT.MAX.WARN}'
+          value: '50'
+          description: 'The share of failed Zabbix API requests, in percent, above which a problem is raised.'
+          config:
+            type: TEXT
+            priority: '15'
+            section_name: Thresholds
+            label: 'Failed Zabbix API requests, in %'
+            description: 'Share of failed Zabbix API requests, in percent, above which a problem is raised.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.SERVER.NAME.MATCHES}'
+          value: '.*'
+          description: 'Filter of discoverable Zabbix servers by their name in the MCP server configuration.'
+          config:
+            type: TEXT
+            priority: '24'
+            section_name: Filters
+            label: 'Zabbix servers to discover'
+            description: 'Filter of discoverable Zabbix servers by their name in the MCP server configuration.'
+        - macro: '{$ZABBIX.MCP.SERVER.NAME.NOT_MATCHES}'
+          value: CHANGE_IF_NEEDED
+          description: 'Filter to exclude discovered Zabbix servers by their name in the MCP server configuration.'
+          config:
+            type: TEXT
+            priority: '25'
+            section_name: Filters
+            label: 'Zabbix servers to leave out'
+            description: 'Filter to exclude discovered Zabbix servers by their name in the MCP server configuration.'
+        - macro: '{$ZABBIX.MCP.SETTING.NAME.MATCHES}'
+          value: '.*'
+          description: 'Filter of the MCP tokens, OAuth clients and Zabbix servers whose settings are discovered, by name.'
+          config:
+            type: TEXT
+            priority: '28'
+            section_name: Filters
+            label: 'Settings to discover, by owner'
+            description: 'Filter of the MCP tokens, OAuth clients and Zabbix servers whose settings are discovered, by name.'
+        - macro: '{$ZABBIX.MCP.SETTING.NAME.NOT_MATCHES}'
+          value: CHANGE_IF_NEEDED
+          description: 'Filter to exclude MCP tokens, OAuth clients and Zabbix servers whose settings are not to be discovered, by name.'
+          config:
+            type: TEXT
+            priority: '29'
+            section_name: Filters
+            label: 'Settings to leave out, by owner'
+            description: 'Filter to exclude MCP tokens, OAuth clients and Zabbix servers whose settings are not to be discovered, by name.'
+        - macro: '{$ZABBIX.MCP.TIMEOUT}'
+          value: 10s
+          description: 'The timeout of the requests to the MCP server; for the MCP check, of the whole check.'
+          config:
+            type: TEXT
+            priority: '30'
+            section_name: Other
+            label: 'Request timeout'
+            description: 'Timeout of the requests to the MCP server; for the MCP check, of the whole check.'
+            regex: '^[0-9]+[smhdw]?$'
+        - macro: '{$ZABBIX.MCP.TOKEN}'
+          type: SECRET_TEXT
+          description: 'An MCP token of the MCP server (not a Zabbix API token). Read-only with the scope "monitoring" is enough.'
+          config:
+            type: TEXT
+            priority: '2'
+            label: 'MCP token'
+            description: 'An MCP token of the MCP server (not a Zabbix API token). Read-only with the scope "monitoring" is enough.'
+            required: 'YES'
+        - macro: '{$ZABBIX.MCP.TOKEN.EXPIRY.WARN}'
+          value: '14'
+          description: 'The number of days before an MCP token expires when a warning is raised.'
+          config:
+            type: TEXT
+            priority: '18'
+            section_name: Thresholds
+            label: 'Days before an MCP token expires'
+            description: 'Number of days before an MCP token expires when a warning is raised.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.TOKEN.NAME.MATCHES}'
+          value: '.*'
+          description: 'Filter of discoverable MCP tokens by name.'
+          config:
+            type: TEXT
+            priority: '26'
+            section_name: Filters
+            label: 'MCP tokens to discover'
+            description: 'Filter of discoverable MCP tokens by name.'
+        - macro: '{$ZABBIX.MCP.TOKEN.NAME.NOT_MATCHES}'
+          value: CHANGE_IF_NEEDED
+          description: 'Filter to exclude discovered MCP tokens by name.'
+          config:
+            type: TEXT
+            priority: '27'
+            section_name: Filters
+            label: 'MCP tokens to leave out'
+            description: 'Filter to exclude discovered MCP tokens by name.'
+        - macro: '{$ZABBIX.MCP.TOOL.DURATION.MAX.WARN}'
+          value: '10'
+          description: 'The average duration of a tool call, in seconds, above which the tool is considered slow. Takes a context with the tool name.'
+          config:
+            type: TEXT
+            priority: '12'
+            section_name: Thresholds
+            label: 'Slow tool call, in seconds'
+            description: 'Average duration of a tool call, in seconds, above which the tool is considered slow. Takes a context with the tool name.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.TOOL.DURATION.MAX.WARN:"report_generate"}'
+          value: '60'
+          description: 'The same for report_generate, which builds a PDF.'
+        - macro: '{$ZABBIX.MCP.TOOL.NAME.MATCHES}'
+          value: '.*'
+          description: 'Filter of discoverable tools by name.'
+          config:
+            type: TEXT
+            priority: '22'
+            section_name: Filters
+            label: 'Tools to discover'
+            description: 'Filter of discoverable tools by name.'
+        - macro: '{$ZABBIX.MCP.TOOL.NAME.NOT_MATCHES}'
+          value: CHANGE_IF_NEEDED
+          description: 'Filter to exclude discovered tools by name.'
+          config:
+            type: TEXT
+            priority: '23'
+            section_name: Filters
+            label: 'Tools to leave out'
+            description: 'Filter to exclude discovered tools by name.'
+        - macro: '{$ZABBIX.MCP.URL}'
+          value: 'http://localhost:8080'
+          description: 'The base URL of the MCP server, without `/mcp`: scheme, address and the port it listens on.'
+          config:
+            type: TEXT
+            priority: '1'
+            label: 'URL of the MCP server'
+            description: 'Base URL of the MCP server, without `/mcp`: scheme, address and the port it listens on.'
+            required: 'YES'
+      dashboards:
+        - uuid: da525b5705f14d72a1bdc1d7581c3d28
+          name: 'Zabbix MCP'
+          auto_start: 'NO'
+          pages:
+            - name: Overview
+              widgets:
+                - type: tophosts
+                  name: 'Zabbix MCP'
+                  width: '72'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.data
+                      value: '2'
+                    - type: STRING
+                      name: columns.0.name
+                      value: Host
+                    - type: INTEGER
+                      name: columns.1.data
+                      value: '1'
+                    - type: STRING
+                      name: columns.1.item
+                      value: 'Service status'
+                    - type: STRING
+                      name: columns.1.name
+                      value: Service
+                    - type: INTEGER
+                      name: columns.2.data
+                      value: '1'
+                    - type: STRING
+                      name: columns.2.item
+                      value: 'Zabbix servers: Overall health'
+                    - type: STRING
+                      name: columns.2.name
+                      value: 'Zabbix servers'
+                    - type: INTEGER
+                      name: columns.3.data
+                      value: '1'
+                    - type: STRING
+                      name: columns.3.item
+                      value: 'MCP check: Status'
+                    - type: STRING
+                      name: columns.3.name
+                      value: 'MCP check'
+                    - type: INTEGER
+                      name: columns.4.data
+                      value: '1'
+                    - type: STRING
+                      name: columns.4.item
+                      value: 'MCP check: Tool call response time'
+                    - type: STRING
+                      name: columns.4.name
+                      value: 'Tool call'
+                    - type: INTEGER
+                      name: columns.5.data
+                      value: '1'
+                    - type: STRING
+                      name: columns.5.item
+                      value: 'MCP check: Tools available'
+                    - type: STRING
+                      name: columns.5.name
+                      value: Tools
+                    - type: INTEGER
+                      name: columns.6.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.6.display_value_as
+                      value: '1'
+                    - type: STRING
+                      name: columns.6.item
+                      value: Version
+                    - type: STRING
+                      name: columns.6.name
+                      value: Version
+                    - type: INTEGER
+                      name: columns.7.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.7.display_value_as
+                      value: '1'
+                    - type: STRING
+                      name: columns.7.item
+                      value: 'Latest release'
+                    - type: STRING
+                      name: columns.7.name
+                      value: 'Latest release'
+                    - type: INTEGER
+                      name: columns.8.data
+                      value: '1'
+                    - type: STRING
+                      name: columns.8.item
+                      value: Uptime
+                    - type: STRING
+                      name: columns.8.name
+                      value: Uptime
+                    - type: INTEGER
+                      name: columns.9.data
+                      value: '1'
+                    - type: STRING
+                      name: columns.9.item
+                      value: 'Zabbix servers: Time since last check'
+                    - type: STRING
+                      name: columns.9.name
+                      value: 'Last check'
+                    - type: STRING
+                      name: columnsthresholds.1.color.0
+                      value: E45959
+                    - type: STRING
+                      name: columnsthresholds.1.color.1
+                      value: 00C48C
+                    - type: STRING
+                      name: columnsthresholds.1.threshold.0
+                      value: '0'
+                    - type: STRING
+                      name: columnsthresholds.1.threshold.1
+                      value: '1'
+                    - type: STRING
+                      name: columnsthresholds.2.color.0
+                      value: 00C48C
+                    - type: STRING
+                      name: columnsthresholds.2.color.1
+                      value: FFA059
+                    - type: STRING
+                      name: columnsthresholds.2.color.2
+                      value: E45959
+                    - type: STRING
+                      name: columnsthresholds.2.color.3
+                      value: 97AAB3
+                    - type: STRING
+                      name: columnsthresholds.2.threshold.0
+                      value: '0'
+                    - type: STRING
+                      name: columnsthresholds.2.threshold.1
+                      value: '1'
+                    - type: STRING
+                      name: columnsthresholds.2.threshold.2
+                      value: '2'
+                    - type: STRING
+                      name: columnsthresholds.2.threshold.3
+                      value: '3'
+                    - type: STRING
+                      name: columnsthresholds.3.color.0
+                      value: E45959
+                    - type: STRING
+                      name: columnsthresholds.3.color.1
+                      value: 00C48C
+                    - type: STRING
+                      name: columnsthresholds.3.threshold.0
+                      value: '0'
+                    - type: STRING
+                      name: columnsthresholds.3.threshold.1
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: ZMCAA
+                - type: topitems
+                  name: 'Zabbix servers: Status'
+                  'y': '2'
+                  width: '18'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Zabbix server *: Status'
+                    - type: STRING
+                      name: columns.0.thresholds.0.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.0.thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.1.color
+                      value: 97AAB3
+                    - type: STRING
+                      name: columns.0.thresholds.1.threshold
+                      value: '1'
+                    - type: STRING
+                      name: columns.0.thresholds.2.color
+                      value: FFA059
+                    - type: STRING
+                      name: columns.0.thresholds.2.threshold
+                      value: '2'
+                    - type: STRING
+                      name: columns.0.thresholds.3.color
+                      value: E45959
+                    - type: STRING
+                      name: columns.0.thresholds.3.threshold
+                      value: '3'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: svggraph
+                  name: 'Response time'
+                  'y': '7'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Zabbix server *: Response time'
+                    - type: STRING
+                      name: ds.1.color
+                      value: 7499FF
+                    - type: STRING
+                      name: ds.1.items.0
+                      value: 'MCP check: Tool call response time'
+                    - type: STRING
+                      name: lefty_min
+                      value: '0'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: ZMCAB
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: topitems
+                  name: 'Zabbix servers: Response time'
+                  x: '18'
+                  'y': '2'
+                  width: '18'
+                  height: '5'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.display
+                      value: '6'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Zabbix server *: Response time'
+                    - type: STRING
+                      name: columns.0.sparkline.color
+                      value: 7499FF
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.to
+                      value: now
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: 'Zabbix servers: API token expires on'
+                  x: '36'
+                  'y': '2'
+                  width: '18'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Zabbix server *: API token expires on'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: problems
+                  name: Problems
+                  x: '36'
+                  'y': '7'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: reference
+                      value: ZMCAC
+                    - type: INTEGER
+                      name: show_opdata
+                      value: '1'
+                - type: topitems
+                  name: Endpoints
+                  x: '54'
+                  'y': '2'
+                  width: '18'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Endpoint *: Status'
+                    - type: STRING
+                      name: columns.0.items.1
+                      value: 'OAuth: Status'
+                    - type: STRING
+                      name: columns.0.thresholds.0.color
+                      value: E45959
+                    - type: STRING
+                      name: columns.0.thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.1.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.0.thresholds.1.threshold
+                      value: '1'
+                    - type: STRING
+                      name: columns.0.thresholds.2.color
+                      value: FFA059
+                    - type: STRING
+                      name: columns.0.thresholds.2.threshold
+                      value: '2'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+            - name: Usage
+              widgets:
+                - type: item
+                  name: 'Tool calls per minute'
+                  width: '14'
+                  height: '3'
+                  fields:
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '1'
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'initMAX Zabbix MCP by HTTP'
+                        key: zabbix.mcp.metrics.calls.rate
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: 7499FF
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: svggraph
+                  name: 'Tool calls per client'
+                  'y': '3'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Client *: Calls per minute'
+                    - type: STRING
+                      name: lefty_min
+                      value: '0'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '6'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: ZMCBA
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: topitems
+                  name: 'Tools: Calls per minute'
+                  'y': '9'
+                  width: '18'
+                  height: '7'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.display
+                      value: '6'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Tool *: Calls per minute'
+                    - type: STRING
+                      name: columns.0.sparkline.color
+                      value: 7499FF
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.to
+                      value: now
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: item
+                  name: 'Failed tool calls'
+                  x: '14'
+                  width: '14'
+                  height: '3'
+                  fields:
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '1'
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'initMAX Zabbix MCP by HTTP'
+                        key: zabbix.mcp.metrics.calls.failed.pct
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: E45959
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: topitems
+                  name: 'Tools: Duration'
+                  x: '18'
+                  'y': '9'
+                  width: '18'
+                  height: '7'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.display
+                      value: '6'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Tool *: Duration'
+                    - type: STRING
+                      name: columns.0.sparkline.color
+                      value: FFA059
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.to
+                      value: now
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: item
+                  name: 'Open sessions'
+                  x: '28'
+                  width: '14'
+                  height: '3'
+                  fields:
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'initMAX Zabbix MCP by HTTP'
+                        key: zabbix.mcp.metrics.sessions
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: 00C48C
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: svggraph
+                  name: 'Requests per Zabbix server'
+                  x: '36'
+                  'y': '3'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Zabbix server *: API requests per minute'
+                    - type: STRING
+                      name: ds.1.color
+                      value: E45959
+                    - type: STRING
+                      name: ds.1.items.0
+                      value: 'Zabbix server *: Failed API requests per minute'
+                    - type: STRING
+                      name: lefty_min
+                      value: '0'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '6'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: ZMCBB
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: topitems
+                  name: 'Clients: Failed calls per minute'
+                  x: '36'
+                  'y': '9'
+                  width: '18'
+                  height: '7'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.display
+                      value: '6'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Client *: Failed calls per minute'
+                    - type: STRING
+                      name: columns.0.sparkline.color
+                      value: E45959
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.to
+                      value: now
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: item
+                  name: 'Refused tokens per minute'
+                  x: '42'
+                  width: '15'
+                  height: '3'
+                  fields:
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '1'
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'initMAX Zabbix MCP by HTTP'
+                        key: zabbix.mcp.metrics.auth.refused.rate
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: FFA059
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: topitems
+                  name: 'MCP tokens: Expires on'
+                  x: '54'
+                  'y': '9'
+                  width: '18'
+                  height: '7'
+                  fields:
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'MCP token *: Expires on'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: item
+                  name: 'Over the rate limit per minute'
+                  x: '57'
+                  width: '15'
+                  height: '3'
+                  fields:
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '1'
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'initMAX Zabbix MCP by HTTP'
+                        key: zabbix.mcp.metrics.rate_limited.rate
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: FFA059
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+            - name: Settings
+              widgets:
+                - type: topitems
+                  name: 'MCP server'
+                  width: '24'
+                  height: '16'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Setting [server: *'
+                    - type: STRING
+                      name: columns.0.thresholds.0.color
+                      value: C0C8D0
+                    - type: STRING
+                      name: columns.0.thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.1.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.0.thresholds.1.threshold
+                      value: '1'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: 'Limits and lifetimes'
+                  'y': '16'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.decimal_places
+                      value: '2'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Setting value [server: *'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: 'MCP tokens'
+                  x: '24'
+                  width: '24'
+                  height: '16'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Setting [token: *'
+                    - type: STRING
+                      name: columns.0.thresholds.0.color
+                      value: C0C8D0
+                    - type: STRING
+                      name: columns.0.thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.1.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.0.thresholds.1.threshold
+                      value: '1'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: Choices
+                  x: '36'
+                  'y': '16'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Setting choice [server: *'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: 'Telemetry delivery'
+                  x: '48'
+                  width: '24'
+                  height: '4'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Telemetry *: Delivery'
+                    - type: STRING
+                      name: columns.0.thresholds.0.color
+                      value: E45959
+                    - type: STRING
+                      name: columns.0.thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.1.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.0.thresholds.1.threshold
+                      value: '1'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: 'Telemetry sent over'
+                  x: '48'
+                  'y': '4'
+                  width: '24'
+                  height: '4'
+                  fields:
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Telemetry *: Sent over'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: 'Zabbix servers'
+                  x: '48'
+                  'y': '8'
+                  width: '24'
+                  height: '4'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Setting [zabbix: *'
+                    - type: STRING
+                      name: columns.0.thresholds.0.color
+                      value: C0C8D0
+                    - type: STRING
+                      name: columns.0.thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.1.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.0.thresholds.1.threshold
+                      value: '1'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: 'OAuth clients'
+                  x: '48'
+                  'y': '12'
+                  width: '24'
+                  height: '4'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Setting [oauth: *'
+                    - type: STRING
+                      name: columns.0.thresholds.0.color
+                      value: C0C8D0
+                    - type: STRING
+                      name: columns.0.thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.1.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.0.thresholds.1.threshold
+                      value: '1'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+      valuemaps:
+        - uuid: f96d89e910f34941a22d40a461459669
+          name: 'Service state'
+          mappings:
+            - value: '0'
+              newvalue: Down
+            - value: '1'
+              newvalue: Up
+        - uuid: 6d27f3834b394dd583298c5f088382fe
+          name: 'Setting state'
+          mappings:
+            - value: '0'
+              newvalue: Disabled
+            - value: '1'
+              newvalue: Enabled
+        - uuid: fb5ad5d875ca46229f74713991b50ab6
+          name: 'Zabbix MCP health'
+          mappings:
+            - value: '0'
+              newvalue: Healthy
+            - value: '1'
+              newvalue: Degraded
+            - value: '2'
+              newvalue: Unhealthy
+            - value: '3'
+              newvalue: Unknown
+        - uuid: b3bb62c77ac642fab968c2f0793a32c5
+          name: 'Zabbix MCP OAuth status'
+          mappings:
+            - value: '0'
+              newvalue: 'Not available'
+            - value: '1'
+              newvalue: OK
+            - value: '2'
+              newvalue: 'Issuer mismatch'
+        - uuid: 55f7fc8564b541d8a4825b9ea0a4f707
+          name: 'Zabbix server check status'
+          mappings:
+            - value: '0'
+              newvalue: OK
+            - value: '1'
+              newvalue: Unknown
+            - value: '2'
+              newvalue: Error
+            - value: '3'
+              newvalue: 'Authentication failed'
+            - value: '4'
+              newvalue: Unreachable
+  triggers:
+    - uuid: 6ad0fd55ca4444d8a244da4a02f23954
+      expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.version.latest)<>last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.version) and length(last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.version.latest))>0'
+      name: 'Zabbix MCP: Running version differs from latest release'
+      event_name: 'Zabbix MCP: Running version {ITEM.VALUE2} differs from latest release {ITEM.VALUE1}'
+      opdata: 'Running: {ITEM.LASTVALUE2}, latest: {ITEM.LASTVALUE1}'
+      priority: INFO
+      description: 'The running version differs from the latest GitHub release. Check both versions before upgrading. Development builds may be ahead of the published release.'
+      tags:
+        - tag: scope
+          value: notice
+    - uuid: 3ab97ee245a54ffab05fd83a7f6ef237
+      expression: 'count(/initMAX Zabbix MCP by HTTP/zabbix.mcp.check.status,#2,"eq",0)=2 and length(last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.check.error))>0'
+      name: 'Zabbix MCP: MCP check failed'
+      opdata: '{ITEM.LASTVALUE2}'
+      priority: AVERAGE
+      description: 'The MCP server answers /health, but a session with the MCP token failed twice in a row, so AI clients most likely fail too. The operational data names the step and the reason: HTTP 401 means the token (wrong, expired or not allowed from this address), a failed host_get means the Zabbix API behind the MCP server.'
+      dependencies:
+        - name: 'Zabbix MCP: No Zabbix server is working'
+          expression: 'last(/initMAX Zabbix MCP by HTTP/zabbix.mcp.health)=2'
+        - name: 'Zabbix MCP: Service is down'
+          expression: 'count(/initMAX Zabbix MCP by HTTP/zabbix.mcp.ping,#3,"eq",0)=3'
+      tags:
+        - tag: scope
+          value: availability
+    - uuid: 9a6ff0488c894d248be7440d28fefed0
+      expression: 'min(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.calls.failed.pct,10m)>{$ZABBIX.MCP.CALLS.FAILED.PCT.MAX.WARN} and avg(/initMAX Zabbix MCP by HTTP/zabbix.mcp.metrics.calls.rate,10m)*10>={$ZABBIX.MCP.CALLS.FAILED.MIN.COUNT}'
+      name: 'Zabbix MCP: Too many tool calls fail'
+      event_name: 'Zabbix MCP: Too many tool calls fail (over {$ZABBIX.MCP.CALLS.FAILED.PCT.MAX.WARN}% for 10m)'
+      opdata: 'Failed: {ITEM.LASTVALUE1}'
+      priority: WARNING
+      description: 'More tool calls than expected end with an error. The items "Client [*]: Failed calls per minute" say whose, and the log of the MCP server says why. Few calls in all do not raise it: see {$ZABBIX.MCP.CALLS.FAILED.MIN.COUNT}.'
+      tags:
+        - tag: scope
+          value: performance

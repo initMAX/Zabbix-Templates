@@ -1,0 +1,3825 @@
+zabbix_export:
+  version: '7.0'
+  template_groups:
+    - uuid: 612cd71d525444e8a35d3ec35f6272ee
+      name: Templates/initMAX
+  templates:
+    - uuid: 5c2009a54b3844d8b896afcb916c3687
+      template: 'SMSEagle by HTTP'
+      name: 'SMSEagle by HTTP'
+      description: |
+        Monitoring SMSEagle SMS gateway devices via HTTP API v2.
+        Collects modem status, signal strength, SIM status, message counters,
+        firmware version, support status, HA failover state, service statuses
+        (MQTT, SNMP, SMPP, Email2SMS, Data connection), and temperature sensors.
+        Checks the age of queued messages and collects counts by modem.
+        Optional sender and text filters identify carrier warnings per modem.
+        Tracks readiness, recent errors, SIM and operator changes, and SMPP components.
+        Prepaid credit, delivery reports, SMS usage and queued calls are opt-in.
+        Requires firmware 6.30+ for full functionality.
+
+        More of our templates can be found on https://git.initmax.cz/initMAX-Public/zabbix-templates
+
+        Developed by initMAX s.r.o.
+        https://www.initmax.com
+      vendor:
+        name: initMAX
+        version: 7.0-2
+      groups:
+        - name: Templates/initMAX
+      items:
+        # ========== Messages ==========
+        - uuid: abf0c865b24e4c8ab512641ea368e1e8
+          name: 'SMSEagle: Delivered messages'
+          type: DEPENDENT
+          key: messages.delivered
+          description: |
+            Number of SMS/MMS messages reported as delivered by the SMSEagle messages API. Delivery confirmation depends on delivery reports being available; this is different from merely sending a message to the mobile network.
+            This is a stored message count, not a per-minute rate or a lifetime counter. Cleanup or deletion can reduce it. Missing or invalid counts are rejected by the master item; they are never replaced with zero.
+            The no-data alarm uses this item: no stored value for {$SMSEAGLE.NODATA.TIMEOUT} raises an alert. Unchanged values are stored at least once per hour.
+          delay: '0'
+          history: 7d
+          units: '!messages'
+          preprocessing:
+          - type: JSONPATH
+            parameters:
+            - $.delivered
+          - type: DISCARD_UNCHANGED_HEARTBEAT
+            parameters:
+            - 1h
+          master_item:
+            key: messages.full_info
+          tags:
+            - tag: SMSEagle
+              value: Messages
+        - uuid: 7840d610a7d74a28b35569d9df34ec00
+          name: 'SMSEagle: Messages in error folder'
+          type: DEPENDENT
+          key: messages.error
+          description: |
+            Number of SMS/MMS messages in an error state reported by the SMSEagle messages API. A rising value indicates failed sending attempts that should be investigated in the gateway message log.
+            This is a stored message count, not an error rate or a lifetime counter. Cleanup or deletion can reduce it. Missing or invalid counts are rejected by the master item; they are never replaced with zero.
+            The Message errors increasing alarm compares the latest two collected values and fires when the increase is at least {$SMSEAGLE.ERROR.THRESHOLD}. An existing nonzero count alone does not keep this alarm active.
+            The counter is stored on every successful poll so an unchanged count clears the increase alarm on the next poll.
+          delay: '0'
+          history: 7d
+          units: '!messages'
+          preprocessing:
+          - type: JSONPATH
+            parameters:
+            - $.error
+          master_item:
+            key: messages.full_info
+          tags:
+            - tag: SMSEagle
+              value: Messages
+        - uuid: 8b12ab1daf7d4acb982ccd6ccb365215
+          name: 'SMSEagle: Get message counts'
+          type: HTTP_AGENT
+          key: messages.full_info
+          description: |
+            Raw JSON response from /api/v2/messages/count/, collected every minute. Supplies delivered, error, inbox, outbox and sent SMS/MMS message counts to dependent items. WhatsApp, Signal and email have separate endpoints and are not included. Counts follow the API token owner's resource visibility.
+            The request uses {$TOKEN.API.SMSEAGLE} and a 10-second timeout. No history is retained for this raw item. HTTP reachability alone does not prove that a modem is registered or a message was delivered.
+          delay: 1m
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          timeout: 10s
+          url: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}/api/v2/messages/count/'
+          headers:
+            - name: access-token
+              value: '{$TOKEN.API.SMSEAGLE}'
+          tags:
+            - tag: SMSEagle
+              value: Messages
+            - tag: SMSEagle
+              value: Raw
+          preprocessing:
+          - type: JAVASCRIPT
+            parameters:
+            - |
+              var data = JSON.parse(value);
+              var fields = ['inbox', 'outbox', 'sent', 'error', 'delivered'];
+              if (!data || typeof data !== 'object' || Array.isArray(data)) throw 'Invalid messages count response';
+              for (var i = 0; i < fields.length; i++) {
+                  var count = data[fields[i]];
+                  if ((typeof count !== 'number' && typeof count !== 'string') || String(count).trim() === '' || !/^\d+$/.test(String(count))) {
+                      throw 'Invalid or missing message count: ' + fields[i];
+                  }
+              }
+              return value;
+        - uuid: 2fa8b50e10ae4cb18f4ca18d089f8a27
+          name: 'SMSEagle: Messages in inbox'
+          type: DEPENDENT
+          key: messages.inbox
+          description: |
+            Number of received SMS/MMS messages currently reported in the gateway inbox. This is a stored message count, not a receive rate or a lifetime total; cleanup or deletion can reduce it.
+            0 means no inbox messages were reported. Missing or invalid counts are rejected by the master item; they are never replaced with zero. This template has no dedicated alarm for the inbox count.
+          delay: '0'
+          history: 7d
+          units: '!messages'
+          preprocessing:
+          - type: JSONPATH
+            parameters:
+            - $.inbox
+          - type: DISCARD_UNCHANGED_HEARTBEAT
+            parameters:
+            - 1h
+          master_item:
+            key: messages.full_info
+          tags:
+            - tag: SMSEagle
+              value: Messages
+        - uuid: 631b6a32e63e417abdb171a89941b2d4
+          name: 'SMSEagle: Messages in outbox'
+          type: DEPENDENT
+          key: messages.outbox
+          description: |
+            Number of outgoing SMS/MMS messages currently reported in the gateway outbox, including messages still waiting to be sent. A persistent or growing queue may indicate a scheduling, modem, SIM or operator problem.
+            0 means no queued messages were reported. Missing or invalid counts are rejected by the master item; they are never replaced with zero. See messages.outbox.overdue for the age-based queue alarm.
+          delay: '0'
+          history: 7d
+          units: '!messages'
+          preprocessing:
+          - type: JSONPATH
+            parameters:
+            - $.outbox
+          - type: DISCARD_UNCHANGED_HEARTBEAT
+            parameters:
+            - 1h
+          master_item:
+            key: messages.full_info
+          tags:
+            - tag: SMSEagle
+              value: Messages
+        - uuid: 7225c30bd3f940e68235caffdfe99223
+          name: 'SMSEagle: Sent messages'
+          type: DEPENDENT
+          key: messages.sent
+          description: |
+            Number of SMS/MMS messages reported in the gateway sent folder. Sent means the sending stage completed; it does not by itself confirm receipt on the destination phone. Compare with delivered messages and delivery reports.
+            This is a stored message count, not a sending rate or a lifetime total. Cleanup or deletion can reduce it. Missing or invalid counts are rejected by the master item; they are never replaced with zero. No dedicated alarm is configured for this count.
+          delay: '0'
+          history: 7d
+          units: '!messages'
+          preprocessing:
+          - type: JSONPATH
+            parameters:
+            - $.sent
+          - type: DISCARD_UNCHANGED_HEARTBEAT
+            parameters:
+            - 1h
+          master_item:
+            key: messages.full_info
+          tags:
+            - tag: SMSEagle
+              value: Messages
+        - uuid: 8f462386b0854b21a66b56861fcfe567
+          name: 'SMSEagle: Overdue messages in outbox'
+          type: SCRIPT
+          key: messages.outbox.overdue
+          description: |
+            Counts outbox messages dated at least {$SMSEAGLE.OUTBOX.AGE.MIN} ago, using the gateway's date_to filter. The API token must see the sending account's messages.
+            The poller is the process on the Zabbix server or proxy that requests the count every minute. With the local setting, the poller uses its own time zone to calculate the cutoff. If the gateway uses a different time zone, set {$SMSEAGLE.UTC.OFFSET} to the current gateway offset.
+            Check scheduling, retries and mobile service if the queue does not drain. A zero count cannot confirm delivery.
+          delay: 1m
+          history: 7d
+          units: '!messages'
+          timeout: 10s
+          parameters:
+            - name: url
+              value: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}'
+            - name: token
+              value: '{$TOKEN.API.SMSEAGLE}'
+            - name: age
+              value: '{$SMSEAGLE.OUTBOX.AGE.MIN}'
+            - name: offset
+              value: '{$SMSEAGLE.UTC.OFFSET}'
+          params: |
+            var p = JSON.parse(value);
+            var duration = /^([1-9]\d*)([smhdw]?)$/.exec(p.age);
+            var units = {s: 1, m: 60, h: 3600, d: 86400, w: 604800};
+            // Preserve existing host overrides that specify minutes without a suffix.
+            var seconds = duration ? Number(duration[1]) * units[duration[2] || 'm'] : 0;
+            if (seconds < 60 || seconds > 365 * units.d) {
+                throw 'Expected an outbox age from 1m to 365d, e.g. 5m, 65m or 1h';
+            }
+            var cutoff = new Date(Date.now() - seconds * 1000);
+            // Firmware 7.0.4 interprets date_to as gateway wall time.
+            var shift = -cutoff.getTimezoneOffset();
+            if (p.offset !== 'local') {
+                var parts = /^([+-])(\d{2}):([0-5]\d)$/.exec(p.offset);
+                if (!parts || Number(parts[2]) * 60 + Number(parts[3]) > 840) {
+                    throw 'Expected local or a UTC offset between -14:00 and +14:00';
+                }
+                shift = (parts[1] === '-' ? -1 : 1) * (Number(parts[2]) * 60 + Number(parts[3]));
+            }
+            var dateTo = new Date(cutoff.getTime() + shift * 60000).toISOString().slice(0, 19);
+            var req = new HttpRequest();
+            req.addHeader('access-token: ' + p.token);
+            var body = req.get(p.url.replace(/\/+$/, '') + '/api/v2/messages/count/outbox?date_to=' + encodeURIComponent(dateTo));
+            if (req.getStatus() !== 200) {
+                throw 'Outbox count returned HTTP ' + req.getStatus();
+            }
+            var data = JSON.parse(body);
+            if (!data || (typeof data.outbox !== 'number' && typeof data.outbox !== 'string')
+                    || !/^\d+$/.test(String(data.outbox))) {
+                throw 'Invalid or missing outbox count';
+            }
+            return data.outbox;
+          tags:
+            - tag: SMSEagle
+              value: Messages
+        # ========== Modem ==========
+        - uuid: 1a9ca91068794766a0f6b269c8f94463
+          name: 'SMSEagle: Get modem information'
+          type: HTTP_AGENT
+          key: modem.full_info
+          description: |
+            Raw JSON response from /api/v2/modem/full_info/, collected every minute. Supplies modem discovery and the modem identity, enabled state, SIM state, operator, registration and signal items.
+            Each entry is matched by modem_no. Non-array inventories and invalid/duplicate modem numbers fail collection instead of becoming an empty discovery result. The request has a 10-second timeout and this raw item retains no history. Check this response when dependent modem values are missing or unknown.
+          delay: 1m
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          timeout: 10s
+          url: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}/api/v2/modem/full_info/'
+          headers:
+            - name: access-token
+              value: '{$TOKEN.API.SMSEAGLE}'
+          tags:
+            - tag: SMSEagle
+              value: Modems
+            - tag: SMSEagle
+              value: Raw
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  if (!Array.isArray(data)) throw 'Invalid modem inventory: expected an array';
+                  var seen = {};
+                  for (var i = 0; i < data.length; i++) {
+                      if (!data[i] || !/^\d+$/.test(String(data[i].modem_no)) || Number(data[i].modem_no) < 1 || seen[data[i].modem_no]) {
+                          throw 'Invalid or duplicate modem number in inventory';
+                      }
+                      seen[data[i].modem_no] = true;
+                  }
+                  return value;
+        - uuid: f6af6cb04f76401eb6f1094d911014eb
+          name: 'SMSEagle: Installed modems'
+          type: DEPENDENT
+          key: modem.count
+          description: |
+            Number of modem entries returned by the gateway API, including administratively disabled modems. This is an inventory count, not the number of operational or network-registered modems.
+            A value of 2 means two modem entries were returned; check each modem's enabled state, SIM state and registration separately. No data for {$SMSEAGLE.NODATA.TIMEOUT} raises the No data from modem API alarm. Unchanged counts are stored at least once per hour.
+          delay: '0'
+          history: 7d
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - 'return JSON.parse(value).length;'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: modem.full_info
+          tags:
+            - tag: SMSEagle
+              value: Modems
+        # ========== Device version ==========
+        - uuid: 1b497c32f8d74cd2a547e7d551d68655
+          name: 'SMSEagle: Get firmware information'
+          type: HTTP_AGENT
+          key: device.version
+          description: |
+            Raw JSON response from /api/v2/device/version, collected hourly. Supplies the installed firmware version and update-availability flag.
+            The request has a 10-second timeout and this raw item retains no history. Firmware refers to the SMSEagle gateway software, not the Zabbix server version.
+          delay: 1h
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          timeout: 10s
+          url: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}/api/v2/device/version'
+          headers:
+            - name: access-token
+              value: '{$TOKEN.API.SMSEAGLE}'
+          tags:
+            - tag: SMSEagle
+              value: Firmware
+            - tag: SMSEagle
+              value: Raw
+        - uuid: dc45b22d8f97499f8be4f5f5930a3954
+          name: 'SMSEagle: Firmware version'
+          type: DEPENDENT
+          key: device.firmware.version
+          description: |
+            Installed SMSEagle firmware version reported by the gateway API as text. Use it when checking API compatibility or investigating a firmware-specific issue.
+            This value is informational and has no dedicated alarm. Firmware update availability is monitored by a separate item. Unchanged versions are stored at least once per day.
+          delay: '0'
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.current_version
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          master_item:
+            key: device.version
+          tags:
+            - tag: SMSEagle
+              value: Firmware
+        - uuid: 8d30899fd3554b729012707f958dd25e
+          name: 'SMSEagle: Firmware update available'
+          type: DEPENDENT
+          key: device.firmware.update_available
+          description: |
+            Whether the gateway API reports an available firmware update.
+
+            Values:
+            0 = Up to date
+            1 = Update available
+            2 = Unknown (no Internet connection, missing/null/invalid flag)
+
+            A value of 1 raises an informational Firmware update available alarm; it clears when the value returns to 0. This template only reads the flag and does not install updates. The API can return null when the gateway cannot check online; this is Unknown (2), not Up to date. An unknown flag or missing monitoring data raises a separate warning.
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SMSEagle firmware update'
+          preprocessing:
+          - type: JSONPATH
+            parameters:
+            - $.update_available
+            error_handler: CUSTOM_VALUE
+            error_handler_params: '2'
+          - type: JAVASCRIPT
+            parameters:
+            - |
+              if (value === 'true' || value === '1') return 1;
+              if (value === 'false' || value === '0') return 0;
+              return 2;
+          - type: DISCARD_UNCHANGED_HEARTBEAT
+            parameters:
+            - 1h
+          master_item:
+            key: device.version
+          tags:
+            - tag: SMSEagle
+              value: Firmware
+        # ========== Device support ==========
+        - uuid: 39857b776ba9459ba408ca3828ac5800
+          name: 'SMSEagle: Get support information'
+          type: HTTP_AGENT
+          key: device.support
+          description: |
+            Raw JSON response from /api/v2/device/support, collected every 12 hours. Supplies the vendor support-package active flag and expiration date.
+            The request has a 10-second timeout and this raw item retains no history. This describes the vendor support package, not the operational state of SMS sending or mobile-network registration.
+          delay: 12h
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          timeout: 10s
+          url: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}/api/v2/device/support'
+          headers:
+            - name: access-token
+              value: '{$TOKEN.API.SMSEAGLE}'
+          tags:
+            - tag: SMSEagle
+              value: Support
+            - tag: SMSEagle
+              value: Raw
+        - uuid: 297c7bb3b408445f881480160504e220
+          name: 'SMSEagle: Support expiration date'
+          type: DEPENDENT
+          key: device.support.date
+          description: |
+            Expiration date of the SMSEagle vendor support package, using the text/date format returned by the gateway API. The value unknown means the API returned null/empty or the date field could not be extracted.
+            This item is informational and has no date-based alarm. The Support package inactive alarm uses the separate support-active flag. Unchanged dates are stored at least once per day.
+            To renew or extend your SMSEagle support package, contact initMAX, an SMSEagle partner: https://www.initmax.com
+          delay: '0'
+          history: 7d
+          value_type: CHAR
+          trends: '0'
+          preprocessing:
+          - type: JSONPATH
+            parameters:
+            - $.date
+            error_handler: CUSTOM_VALUE
+            error_handler_params: unknown
+          - type: JAVASCRIPT
+            parameters:
+            - |
+              return value === 'null' || value.trim() === '' ? 'unknown' : value;
+          - type: DISCARD_UNCHANGED_HEARTBEAT
+            parameters:
+            - 1d
+          master_item:
+            key: device.support
+          tags:
+            - tag: SMSEagle
+              value: Support
+        - uuid: 07f3f6244ce24430bd2d6ef2744fbdab
+          name: 'SMSEagle: Support status'
+          type: DEPENDENT
+          key: device.support.active
+          description: |
+            Vendor support-package state reported by the gateway API.
+
+            Values:
+            0 = Inactive (expired or no active support package)
+            1 = Active
+            2 = Unknown (no Internet connection, missing/null/invalid flag)
+
+            A value of 0 raises the Support package inactive alarm; 1 clears it. This is a support entitlement flag and does not mean that the gateway cannot send messages. A missing/null/invalid flag is Unknown (2), not Expired. An unknown flag or missing monitoring data raises a separate warning.
+
+            To renew or extend your SMSEagle support package, contact initMAX, an SMSEagle partner: https://www.initmax.com
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SMSEagle support status'
+          preprocessing:
+          - type: JSONPATH
+            parameters:
+            - $.active
+            error_handler: CUSTOM_VALUE
+            error_handler_params: '2'
+          - type: JAVASCRIPT
+            parameters:
+            - |
+              if (value === 'true' || value === '1') return 1;
+              if (value === 'false' || value === '0') return 0;
+              return 2;
+          - type: DISCARD_UNCHANGED_HEARTBEAT
+            parameters:
+            - 12h
+          master_item:
+            key: device.support
+          tags:
+            - tag: SMSEagle
+              value: Support
+        # ========== HA Failover ==========
+        - uuid: c881606dd99f4c7b992da6feccd5f9ed
+          name: 'SMSEagle: Get HA failover status'
+          type: HTTP_AGENT
+          key: device.ha_failover
+          description: |
+            Raw JSON response from /api/v2/device/ha_failover/status, collected every five minutes. Supplies the separate HA: Failover status item.
+            HA describes the gateway's high-availability failover role, not the status of an individual modem or SIM. The request has a 10-second timeout and this raw item retains no history.
+          delay: 5m
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          timeout: 10s
+          url: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}/api/v2/device/ha_failover/status'
+          headers:
+            - name: access-token
+              value: '{$TOKEN.API.SMSEAGLE}'
+          tags:
+            - tag: SMSEagle
+              value: HA
+            - tag: SMSEagle
+              value: Raw
+        - uuid: b84eada8b3204acda2e65bc9f7e1149a
+          name: 'SMSEagle: HA failover status'
+          type: DEPENDENT
+          key: device.ha.status
+          description: |
+            Gateway high-availability failover role.
+
+            Values:
+            0 = Disabled (HA is not configured/enabled)
+            1 = Master (primary role)
+            2 = Backup (standby role)
+            3 = Fault (HA reports a fault)
+            4 = Unknown (missing or unrecognized state)
+
+            Disabled is valid for a standalone gateway, and Backup is valid for a standby gateway. Only 3 raises the HA failover in fault state alarm. This item does not verify successful SMS delivery; Unknown (4) or missing monitoring data raises a separate warning; inspect the raw HA response.
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SMSEagle HA status'
+          preprocessing:
+          - type: JSONPATH
+            parameters:
+            - $.status
+            error_handler: CUSTOM_VALUE
+            error_handler_params: unknown
+          - type: JAVASCRIPT
+            parameters:
+            - |
+              var map = {"disabled": 0, "master": 1, "backup": 2, "fault": 3};
+              return map[value] !== undefined ? map[value] : 4;
+          - type: DISCARD_UNCHANGED_HEARTBEAT
+            parameters:
+            - 1h
+          master_item:
+            key: device.ha_failover
+          tags:
+            - tag: SMSEagle
+              value: HA
+        # ========== Services (Script) ==========
+        - uuid: e8918a802d8a41eabc2e9b42d0978876
+          name: 'SMSEagle: Get service statuses'
+          type: SCRIPT
+          key: device.services
+          description: |
+            Combined JSON status of six optional services: MQTT, SNMP, mobile data connection, Email2SMS, Email2SMS Poller and SMPP. Their status endpoints are queried every five minutes.
+            Each service must return HTTP 200 and a boolean enabled flag. A failed or invalid reply is stored as enabled: null with an error explanation. Dependent items show that service as Unknown (2), and service.errors counts failed queries. This raw item retains no history.
+          delay: 5m
+          history: '0'
+          value_type: TEXT
+          trends: '0'
+          timeout: 30s
+          params: |
+            var baseUrl = '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}/api/v2/device';
+            var token = '{$TOKEN.API.SMSEAGLE}';
+            var services = ['mqtt', 'snmp', 'data_conn', 'email2sms', 'email2sms_poller', 'smpp'];
+            var result = {};
+            for (var i = 0; i < services.length; i++) {
+                try {
+                    var req = new HttpRequest();
+                    req.addHeader('access-token: ' + token);
+                    var resp = req.get(baseUrl + '/' + services[i] + '/status');
+                    if (req.getStatus() !== 200) {
+                        throw new Error('HTTP ' + req.getStatus());
+                    }
+                    var status = JSON.parse(resp);
+                    if (!status || typeof status.enabled !== 'boolean') {
+                        throw new Error('Invalid service status: enabled must be a boolean');
+                    }
+                    result[services[i]] = status;
+                } catch (e) {
+                    result[services[i]] = {"enabled": null, "error": String(e)};
+                }
+            }
+            return JSON.stringify(result);
+          tags:
+            - tag: SMSEagle
+              value: Services
+            - tag: SMSEagle
+              value: Raw
+        - uuid: d39b26e3a492462589368e0d9ae0c951
+          name: 'SMSEagle: Failed service status queries'
+          type: DEPENDENT
+          key: service.errors
+          description: |
+            Number of service status queries that failed in the latest collection, from 0 to 6.
+
+            Values:
+            0 = All six enabled flags were read successfully
+            1-6 = That many services returned a request error or an invalid/missing enabled flag
+
+            Any value above 0 raises Service status queries failed; 0 clears it. This counts query failures, not disabled services or failed SMS messages. If the whole collection script stops returning data, the same warning fires after {$SMSEAGLE.NODATA.TIMEOUT}; an old stored zero does not prove that collection is still running. Inspect Get service statuses for each error, including API permissions, HTTP errors and malformed responses.
+          delay: '0'
+          history: 7d
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var services = ['mqtt', 'snmp', 'data_conn', 'email2sms', 'email2sms_poller', 'smpp'];
+                  var errors = 0;
+                  for (var i = 0; i < services.length; i++) {
+                      var status = data && data[services[i]];
+                      if (!status || typeof status.enabled !== 'boolean') {
+                          errors++;
+                      }
+                  }
+                  return errors;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: device.services
+          tags:
+            - tag: SMSEagle
+              value: Services
+        - uuid: 42c4b994ee0e482ea2770537c57c652b
+          name: 'SMSEagle: MQTT enabled'
+          type: DEPENDENT
+          key: service.mqtt.enabled
+          description: |
+            Configured enable state of the MQTT messaging integration.
+
+            Values:
+            0 = Disabled
+            1 = Enabled
+            2 = Unknown (status request failed or the enabled flag was missing/invalid)
+
+            Disabled is valid when this optional service is unused and does not raise an alarm. Unknown contributes to service.errors and the Service status queries failed warning; check Get service statuses for the per-service error and API access permissions.
+
+            Enabled confirms only the configuration flag, not successful protocol communication, mobile registration or SMS delivery.
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SMSEagle service status'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.mqtt.enabled
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '2'
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  if (value === 'true' || value === '1') return 1;
+                  if (value === 'false' || value === '0') return 0;
+                  return 2;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: device.services
+          tags:
+            - tag: SMSEagle
+              value: Services
+            - tag: Service
+              value: MQTT
+        - uuid: afab7e3ee4ba4f558410f311baa8e9b4
+          name: 'SMSEagle: SNMP enabled'
+          type: DEPENDENT
+          key: service.snmp.enabled
+          description: |
+            Configured enable state of the SNMP service used by external network-monitoring tools.
+
+            Values:
+            0 = Disabled
+            1 = Enabled
+            2 = Unknown (status request failed or the enabled flag was missing/invalid)
+
+            Disabled is valid when this optional service is unused and does not raise an alarm. Unknown contributes to service.errors and the Service status queries failed warning; check Get service statuses for the per-service error and API access permissions.
+
+            Enabled confirms only the configuration flag, not successful protocol communication, mobile registration or SMS delivery.
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SMSEagle service status'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.snmp.enabled
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '2'
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  if (value === 'true' || value === '1') return 1;
+                  if (value === 'false' || value === '0') return 0;
+                  return 2;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: device.services
+          tags:
+            - tag: SMSEagle
+              value: Services
+            - tag: Service
+              value: SNMP
+        - uuid: fda098d676714acaaec8294e780554cc
+          name: 'SMSEagle: Data connection enabled'
+          type: DEPENDENT
+          key: service.data_conn.enabled
+          description: |
+            Configured enable state of the mobile data-connection service.
+
+            Values:
+            0 = Disabled
+            1 = Enabled
+            2 = Unknown (status request failed or the enabled flag was missing/invalid)
+
+            Disabled is valid when this optional service is unused and does not raise an alarm. Unknown contributes to service.errors and the Service status queries failed warning; check Get service statuses for the per-service error and API access permissions.
+
+            Enabled confirms only the configuration flag, not successful protocol communication, mobile registration or SMS delivery.
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SMSEagle service status'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.data_conn.enabled
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '2'
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  if (value === 'true' || value === '1') return 1;
+                  if (value === 'false' || value === '0') return 0;
+                  return 2;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: device.services
+          tags:
+            - tag: SMSEagle
+              value: Services
+            - tag: Service
+              value: 'Data connection'
+        - uuid: ed8707ac80a448e8bf9b16ba72a4b949
+          name: 'SMSEagle: Email2SMS enabled'
+          type: DEPENDENT
+          key: service.email2sms.enabled
+          description: |
+            Configured enable state of the Email2SMS service for converting email received by the gateway to SMS.
+
+            Values:
+            0 = Disabled
+            1 = Enabled
+            2 = Unknown (status request failed or the enabled flag was missing/invalid)
+
+            Disabled is valid when this optional service is unused and does not raise an alarm. Unknown contributes to service.errors and the Service status queries failed warning; check Get service statuses for the per-service error and API access permissions.
+
+            Enabled confirms only the configuration flag, not successful protocol communication, mobile registration or SMS delivery.
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SMSEagle service status'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.email2sms.enabled
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '2'
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  if (value === 'true' || value === '1') return 1;
+                  if (value === 'false' || value === '0') return 0;
+                  return 2;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: device.services
+          tags:
+            - tag: SMSEagle
+              value: Services
+            - tag: Service
+              value: Email2SMS
+        - uuid: fcd874010d1d4431a9d790cbe40affdb
+          name: 'SMSEagle: Email2SMS poller enabled'
+          type: DEPENDENT
+          key: service.email2sms_poller.enabled
+          description: |
+            The SMSEagle Email2SMS Poller periodically checks a configured email inbox and converts new emails to SMS. This item reports whether that gateway service is enabled.
+
+            Values:
+            0 = Disabled
+            1 = Enabled
+            2 = Unknown (status request failed or the enabled flag was missing/invalid)
+
+            Disabled is valid when this optional service is unused and does not raise an alarm. Unknown contributes to service.errors and the Service status queries failed warning; check Get service statuses for the per-service error and API access permissions.
+
+            Enabled confirms only the configuration flag, not successful protocol communication, mobile registration or SMS delivery.
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SMSEagle service status'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.email2sms_poller.enabled
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '2'
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  if (value === 'true' || value === '1') return 1;
+                  if (value === 'false' || value === '0') return 0;
+                  return 2;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: device.services
+          tags:
+            - tag: SMSEagle
+              value: Services
+            - tag: Service
+              value: 'Email2SMS poller'
+        - uuid: eccff2b40a0f4b07847b9058529217e4
+          name: 'SMSEagle: SMPP enabled'
+          type: DEPENDENT
+          key: service.smpp.enabled
+          description: |
+            Configured enable state of the SMPP service used by SMS messaging integrations.
+
+            Values:
+            0 = Disabled
+            1 = Enabled
+            2 = Unknown (status request failed or the enabled flag was missing/invalid)
+
+            Disabled is valid when this optional service is unused and does not raise an alarm. Unknown contributes to service.errors and the Service status queries failed warning; check Get service statuses for the per-service error and API access permissions.
+
+            Enabled confirms only the configuration flag, not successful protocol communication, mobile registration or SMS delivery.
+          delay: '0'
+          history: 7d
+          valuemap:
+            name: 'SMSEagle service status'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.smpp.enabled
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '2'
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  if (value === 'true' || value === '1') return 1;
+                  if (value === 'false' || value === '0') return 0;
+                  return 2;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: device.services
+          tags:
+            - tag: SMSEagle
+              value: Services
+            - tag: Service
+              value: SMPP
+        - uuid: c4251cc1d80b4179ae9f09edfbb66c76
+          name: 'SMSEagle: Get modem readiness'
+          key: modem.readiness
+          description: Counts enabled modems and those with an operational SIM registered at home or roaming. Uses the existing inventory request.
+          history: '0'
+          type: DEPENDENT
+          delay: '0'
+          master_item:
+            key: modem.full_info
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var rows = JSON.parse(value), enabled = 0, ready = 0;
+                  if (!Array.isArray(rows)) throw 'Invalid modem inventory';
+                  for (var i = 0; i < rows.length; i++) {
+                      var m = rows[i];
+                      if (!m || !m.modem_no) throw 'Missing modem metadata';
+                      if (m.modem_enabled !== true) continue;
+                      enabled++;
+                      var r = m.sim_network_registration_status;
+                      if (m.sim_status === 'Operational' && (r === 'Registered Home' || r === 'Registered Roaming')) ready++;
+                  }
+                  return JSON.stringify({enabled: enabled, ready: ready, percent: rows.length ? 100 * ready / rows.length : 0});
+          tags:
+            - tag: SMSEagle
+              value: Modems
+            - tag: SMSEagle
+              value: Raw
+          value_type: TEXT
+          trends: '0'
+        - uuid: bcb5e821bba34fad8e82892895cf8723
+          name: 'SMSEagle: Enabled modems'
+          key: modem.enabled.count
+          description: Number administratively enabled, regardless of registration.
+          history: 7d
+          type: DEPENDENT
+          delay: '0'
+          master_item:
+            key: modem.readiness
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.enabled
+          tags:
+            - tag: SMSEagle
+              value: Modems
+        - uuid: c51e2aad96e4410490308611546f7f6c
+          name: 'SMSEagle: Ready modems'
+          key: modem.ready.count
+          description: Enabled with an operational SIM and home or roaming registration. This does not confirm credit or delivery.
+          history: 7d
+          type: DEPENDENT
+          delay: '0'
+          master_item:
+            key: modem.readiness
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.ready
+          tags:
+            - tag: SMSEagle
+              value: Modems
+        - uuid: 84d976632c0248b2889c1fa5b954e35e
+          name: 'SMSEagle: Ready modems (%)'
+          key: modem.ready.percent
+          description: Percentage of all reported modems ready for use, including disabled modems in the denominator. Empty inventory gives 0%.
+          history: 7d
+          type: DEPENDENT
+          delay: '0'
+          master_item:
+            key: modem.readiness
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.percent
+          tags:
+            - tag: SMSEagle
+              value: Modems
+          units: '%'
+          value_type: FLOAT
+        - uuid: 15b9efa35c494be0965a9cc78f6ae71d
+          name: 'SMSEagle: SMPP core service'
+          key: service.smpp.core_service
+          description: SMPP core service status. Inactive is normal when SMPP is disabled. A missing or invalid flag is Unknown.
+          history: 7d
+          type: DEPENDENT
+          delay: '0'
+          master_item:
+            key: device.services
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var s = JSON.parse(value).smpp;
+                  if (!s || typeof s.core_service !== 'boolean') return 2;
+                  return s.core_service ? 1 : 0;
+          tags:
+            - tag: SMSEagle
+              value: Services
+            - tag: Service
+              value: SMPP
+          valuemap:
+            name: SMSEagle SMPP component
+          trends: '0'
+        - uuid: 468a00a79e4d47acbbb6008349e8437b
+          name: 'SMSEagle: SMPP SQL service'
+          key: service.smpp.sql_service
+          description: SMPP SQL service status. Inactive is normal when SMPP is disabled. A missing or invalid flag is Unknown.
+          history: 7d
+          type: DEPENDENT
+          delay: '0'
+          master_item:
+            key: device.services
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var s = JSON.parse(value).smpp;
+                  if (!s || typeof s.sql_service !== 'boolean') return 2;
+                  return s.sql_service ? 1 : 0;
+          tags:
+            - tag: SMSEagle
+              value: Services
+            - tag: Service
+              value: SMPP
+          valuemap:
+            name: SMSEagle SMPP component
+          trends: '0'
+        - uuid: f5d81fa4f46944769fad280c8ba95a81
+          name: 'SMSEagle: SMPP SMS service'
+          key: service.smpp.sms_service
+          description: SMPP SMS service status. Inactive is normal when SMPP is disabled. A missing or invalid flag is Unknown.
+          history: 7d
+          type: DEPENDENT
+          delay: '0'
+          master_item:
+            key: device.services
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var s = JSON.parse(value).smpp;
+                  if (!s || typeof s.sms_service !== 'boolean') return 2;
+                  return s.sms_service ? 1 : 0;
+          tags:
+            - tag: SMSEagle
+              value: Services
+            - tag: Service
+              value: SMPP
+          valuemap:
+            name: SMSEagle SMPP component
+          trends: '0'
+        - uuid: fab96bda01c2470d9153207354de1f14
+          name: 'SMSEagle: SMPP connection'
+          key: service.smpp.smpp_connection
+          description: SMPP connection status. Inactive is normal when SMPP is disabled. A missing or invalid flag is Unknown.
+          history: 7d
+          type: DEPENDENT
+          delay: '0'
+          master_item:
+            key: device.services
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var s = JSON.parse(value).smpp;
+                  if (!s || typeof s.smpp_connection !== 'boolean') return 2;
+                  return s.smpp_connection ? 1 : 0;
+          tags:
+            - tag: SMSEagle
+              value: Services
+            - tag: Service
+              value: SMPP
+          valuemap:
+            name: SMSEagle SMPP component
+          trends: '0'
+        - uuid: 4a5a2b4d09cf46e185e3a893b445e13a
+          name: 'SMSEagle: Get voice call queue'
+          key: calls.queue.info
+          description: Optional read-only collection. Requires Get calls list, which exposes call details including numbers and TTS text. Only derived fields are returned. Disabled checks make no requests.
+          history: '0'
+          type: SCRIPT
+          value_type: TEXT
+          delay: 1m
+          trends: '0'
+          timeout: 20s
+          parameters:
+            - name: url
+              value: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}'
+            - name: token
+              value: '{$TOKEN.API.SMSEAGLE}'
+            - name: enabled
+              value: '{$SMSEAGLE.CALLS.ENABLED}'
+            - name: age
+              value: '{$SMSEAGLE.CALLS.AGE}'
+          params: |
+            var p = JSON.parse(value);
+            if (p.enabled === '0') return '{"state":0}';
+            if (p.enabled !== '1') throw 'Expected enable flag 0 or 1';
+            if (!p.token) throw 'Missing monitoring token';
+            var now = Date.now(), req = new HttpRequest();
+            req.addHeader('access-token: ' + p.token);
+            function read(path) {
+                var body = req.get(p.url.replace(/\/+$/, '') + '/api/v2/' + path);
+                if (req.getStatus() === 403) return null;
+                if (req.getStatus() !== 200) throw 'Gateway returned HTTP ' + req.getStatus();
+                var data;
+                try { data = JSON.parse(body); } catch (e) { throw 'Invalid gateway JSON'; }
+                if (data === null || typeof data !== 'object') throw 'Invalid gateway response';
+                return data;
+            }
+            function duration(s, maxDays) {
+                var m = /^([1-9]\d*)([smhd])$/.exec(s);
+                if (!m) throw 'Expected a duration such as 15m, 48h or 2d';
+                var ms = +m[1] * {s: 1000, m: 60000, h: 3600000, d: 86400000}[m[2]];
+                if (ms < 60000 || ms > maxDays * 86400000) throw 'Duration outside supported range';
+                return ms;
+            }
+            var age = duration(p.age, 7), rows = read('calls/queued');
+            if (rows === null) return '{"state":2}';
+            if (!Array.isArray(rows)) throw 'Invalid call queue';
+            var overdue = 0;
+            for (var i = 0; i < rows.length; i++) {
+                var r = rows[i], due = Date.parse(r.insert_date);
+                if (r.call_date) due = Math.max(due, Date.parse(r.call_date));
+                if (isNaN(due)) throw 'Invalid call queue timestamp';
+                if (now - due >= age) overdue++;
+            }
+            return JSON.stringify({state: 1, total: rows.length, overdue: overdue});
+          tags:
+            - tag: SMSEagle
+              value: Calls
+            - tag: SMSEagle
+              value: Raw
+        - uuid: d18edc57bdac404d82cfc3fa49096d22
+          name: 'SMSEagle: Voice call queue check'
+          key: calls.queue.state
+          description: 0 = Disabled, 1 = OK, 2 = Not enabled. On HTTP 403, check API permissions. Missing results do not overwrite previous measurements with zero.
+          history: 7d
+          type: DEPENDENT
+          delay: '0'
+          master_item:
+            key: calls.queue.info
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.state
+          tags:
+            - tag: SMSEagle
+              value: Calls
+          valuemap:
+            name: SMSEagle optional check
+          trends: '0'
+        - uuid: e064a89125914b30abc1bf6cd0d3f124
+          name: 'SMSEagle: Queued calls'
+          key: calls.queue.total
+          description: All calls queued on the gateway, including scheduled calls and text-to-speech (TTS). An empty queue does not prove a call was answered.
+          history: 7d
+          type: DEPENDENT
+          delay: '0'
+          master_item:
+            key: calls.queue.info
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.total
+              error_handler: DISCARD_VALUE
+          tags:
+            - tag: SMSEagle
+              value: Calls
+        - uuid: 29639a702bbd4bb58a219ddc12c83147
+          name: 'SMSEagle: Overdue calls'
+          key: calls.queue.overdue
+          description: Calls still queued past the age threshold measured from the later of creation and scheduled call time.
+          history: 7d
+          type: DEPENDENT
+          delay: '0'
+          master_item:
+            key: calls.queue.info
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.overdue
+              error_handler: DISCARD_VALUE
+          tags:
+            - tag: SMSEagle
+              value: Calls
+      discovery_rules:
+        # ========== Modem discovery ==========
+        - uuid: bb1bc0b9f04c463996e8ddbf00bc010b
+          name: 'SMSEagle: Modem discovery'
+          type: DEPENDENT
+          key: modem.discovery
+          description: |
+            Discovers modem entries from Get modem information and creates one set of identity, signal, SIM, registration, enabled-state and message items per modem_no.
+            Disabled modems are discovered too; their presence does not indicate a failure. Discovery is dependent on the one-minute master item; unchanged discovery results are passed at least once per hour. An empty result means no modem entries were returned, not that all modems are healthy.
+          delay: '0'
+          item_prototypes:
+            - uuid: e8ad1fde5d5b41f5902607e3aa20f4ce
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Get message counts'
+              type: HTTP_AGENT
+              key: 'modem.messages.full_info[{#MODEM.NUMBER}]'
+              description: |
+                Collects SMS/MMS folder counts for modem #{#MODEM.NUMBER} in a single request. Visibility depends on the token owner. Messages without a modem assignment can appear only in the overall counts.
+              delay: 1m
+              history: '0'
+              value_type: TEXT
+              trends: '0'
+              timeout: 10s
+              url: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}/api/v2/messages/count/?modem_no={#MODEM.NUMBER}'
+              headers:
+                - name: access-token
+                  value: '{$TOKEN.API.SMSEAGLE}'
+              tags:
+                - tag: SMSEagle
+                  value: Messages
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: SMSEagle
+                  value: Raw
+              preprocessing:
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var data = JSON.parse(value);
+                      var fields = ['inbox', 'outbox', 'sent', 'error', 'delivered'];
+                      if (!data || typeof data !== 'object' || Array.isArray(data)) throw 'Invalid messages count response';
+                      for (var i = 0; i < fields.length; i++) {
+                          var count = data[fields[i]];
+                          if ((typeof count !== 'number' && typeof count !== 'string') || String(count).trim() === '' || !/^\d+$/.test(String(count))) {
+                              throw 'Invalid or missing message count: ' + fields[i];
+                          }
+                      }
+                      return value;
+            - uuid: 3e324ef2aed849bba6c476bd2162da63
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Delivered messages'
+              type: DEPENDENT
+              key: 'modem.messages.delivered[{#MODEM.NUMBER}]'
+              description: |
+                Messages with a delivery report. The operator and gateway must support delivery reports. Cleanup can reduce this count.
+              delay: '0'
+              history: 7d
+              units: '!messages'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.delivered
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: 'modem.messages.full_info[{#MODEM.NUMBER}]'
+              tags:
+                - tag: SMSEagle
+                  value: Messages
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: c8738c950cae4e4a8475224b18b00e1e
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Messages in error folder'
+              type: DEPENDENT
+              key: 'modem.messages.error[{#MODEM.NUMBER}]'
+              description: |
+                Messages in the error folder. Each successful poll is stored so an unchanged count clears the increase alarm. Cleanup can reduce this count.
+              delay: '0'
+              history: 7d
+              units: '!messages'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.error
+              master_item:
+                key: 'modem.messages.full_info[{#MODEM.NUMBER}]'
+              tags:
+                - tag: SMSEagle
+                  value: Messages
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              trigger_prototypes:
+                - uuid: 88175d96309743868c78c348cdfd5ca6
+                  expression: 'count(/SMSEagle by HTTP/modem.messages.error[{#MODEM.NUMBER}],#2)=2 and change(/SMSEagle by HTTP/modem.messages.error[{#MODEM.NUMBER}])>={$SMSEAGLE.MODEM.ERROR.THRESHOLD}'
+                  name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Message errors increasing'
+                  description: |
+                    The error count increased between two successful polls. Check the message log, retries and carrier restrictions for this SIM. An unchanged or decreasing count clears this warning.
+                  priority: WARNING
+                  tags:
+                    - tag: SMSEagle
+                      value: Messages
+                    - tag: Modem
+                      value: '{#MODEM.NUMBER}'
+                    - tag: scope
+                      value: availability
+                - uuid: 26ebeafc8ed0466685fe7af40c43e456
+                  expression: 'nodata(/SMSEagle by HTTP/modem.messages.error[{#MODEM.NUMBER}],{$SMSEAGLE.MESSAGES.NODATA})=1'
+                  name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Message counts unavailable'
+                  description: |
+                    Check the per-modem count request, API permissions and all five fields of the response.
+                  priority: WARNING
+                  tags:
+                    - tag: SMSEagle
+                      value: Messages
+                    - tag: Modem
+                      value: '{#MODEM.NUMBER}'
+                    - tag: scope
+                      value: availability
+            - uuid: 07921deb49714f829ef84694efbfac0f
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Messages in inbox'
+              type: DEPENDENT
+              key: 'modem.messages.inbox[{#MODEM.NUMBER}]'
+              description: |
+                Received messages stored in the inbox. Message bodies are never requested. Cleanup can reduce this count.
+              delay: '0'
+              history: 7d
+              units: '!messages'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.inbox
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: 'modem.messages.full_info[{#MODEM.NUMBER}]'
+              tags:
+                - tag: SMSEagle
+                  value: Messages
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: d1348c3acefb43dabd42da05b88a925a
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Messages in outbox'
+              type: DEPENDENT
+              key: 'modem.messages.outbox[{#MODEM.NUMBER}]'
+              description: |
+                Queued messages assigned to this modem. The age check covers the entire visible outbox. Cleanup can reduce this count.
+              delay: '0'
+              history: 7d
+              units: '!messages'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.outbox
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: 'modem.messages.full_info[{#MODEM.NUMBER}]'
+              tags:
+                - tag: SMSEagle
+                  value: Messages
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: 7ca3e12d5f3f4de3acc996528c9bf934
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Sent messages'
+              type: DEPENDENT
+              key: 'modem.messages.sent[{#MODEM.NUMBER}]'
+              description: |
+                Messages marked as sent. Check delivery reports to confirm delivery. Cleanup can reduce this count.
+              delay: '0'
+              history: 7d
+              units: '!messages'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.sent
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: 'modem.messages.full_info[{#MODEM.NUMBER}]'
+              tags:
+                - tag: SMSEagle
+                  value: Messages
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: c4afb62bf10a478e84d537c5969ca191
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Carrier warning check'
+              type: SCRIPT
+              key: 'modem.carrier.warning[{#MODEM.NUMBER}]'
+              description: |
+                Optional check of recent incoming SMS. Leave the sender empty to match text from any number on this modem, or specify an exact sender. Uses the monitoring API key. Grant SMS read access only if this feature is needed. The key holder can read SMS content within the account's scope.
+                Match the complete warning phrase with PROBLEM.REGEX. The optional EXCLUDE.REGEX skips confirmations in the same SMS.
+                0 = Disabled, 1 = No recent match, 2 = Not enabled, 3 = Warning detected. No message content is returned.
+                After a clean poll, two consecutive warning results open a problem. The problem requires manual closure after service is verified. Use the separate SIM credit check for numeric balances.
+              delay: 1m
+              history: 7d
+              trends: '0'
+              timeout: 10s
+              parameters:
+                - name: url
+                  value: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}'
+                - name: token
+                  value: '{$TOKEN.API.SMSEAGLE}'
+                - name: enabled
+                  value: '{$SMSEAGLE.CARRIER.ENABLED:"{#MODEM.NUMBER}"}'
+                - name: sender
+                  value: '{$SMSEAGLE.CARRIER.SENDER:"{#MODEM.NUMBER}"}'
+                - name: modem
+                  value: '{#MODEM.NUMBER}'
+                - name: problem
+                  value: '{$SMSEAGLE.CARRIER.PROBLEM.REGEX}'
+                - name: exclude
+                  value: '{$SMSEAGLE.CARRIER.EXCLUDE.REGEX}'
+                - name: offset
+                  value: '{$SMSEAGLE.UTC.OFFSET}'
+              params: |
+                var p = JSON.parse(value);
+                if (p.enabled === '0') return 'disabled';
+                if (p.enabled !== '1') throw 'Set the carrier check to 0 or 1';
+                var sender = p.sender.trim();
+                if (!p.token || !p.problem.trim()) {
+                    throw 'Carrier check requires a read token and a warning pattern';
+                }
+                var problem, exclude;
+                try {
+                    problem = new RegExp(p.problem, 'i');
+                    exclude = p.exclude && p.exclude.trim() ? new RegExp(p.exclude, 'i') : null;
+                } catch (e) {
+                    throw 'Invalid carrier regular expression';
+                }
+                if (problem.test('') || (exclude && exclude.test(''))) {
+                    throw 'Carrier patterns must not match an empty string';
+                }
+                var now = Date.now();
+                var cutoff = new Date(now - 10 * 60000);
+                // Firmware 7.0.4 interprets date_from as gateway wall time.
+                var shift = -cutoff.getTimezoneOffset();
+                if (p.offset !== 'local') {
+                    var parts = /^([+-])(\d{2}):([0-5]\d)$/.exec(p.offset);
+                    if (!parts || Number(parts[2]) * 60 + Number(parts[3]) > 840) {
+                        throw 'Expected local or a UTC offset between -14:00 and +14:00';
+                    }
+                    shift = (parts[1] === '-' ? -1 : 1) * (Number(parts[2]) * 60 + Number(parts[3]));
+                }
+                var dateFrom = new Date(cutoff.getTime() + shift * 60000).toISOString().slice(0, 19);
+                var req = new HttpRequest();
+                req.addHeader('access-token: ' + p.token);
+                var url = p.url.replace(/\/+$/, '') + '/api/v2/messages/inbox?attachments=0'
+                    + '&modem_no=' + encodeURIComponent(p.modem)
+                    + (sender ? '&number=' + encodeURIComponent(sender) : '')
+                    + '&date_from=' + encodeURIComponent(dateFrom);
+                var body = req.get(url);
+                // Only the optional inbox permission may be absent on a monitoring key.
+                if (req.getStatus() === 403) return 'HTTP 403';
+                if (req.getStatus() !== 200) {
+                    throw 'Carrier check returned HTTP ' + req.getStatus();
+                }
+                var rows;
+                try {
+                    rows = JSON.parse(body);
+                } catch (e) {
+                    throw 'Invalid carrier inbox JSON';
+                }
+                if (!Array.isArray(rows)) throw 'Invalid carrier inbox response';
+                for (var i = 0; i < rows.length; i++) {
+                    var sms = rows[i];
+                    if (!sms || !sms.modem_no || (sender && typeof sms.number !== 'string')) {
+                        throw 'Missing carrier message metadata';
+                    }
+                    if (String(sms.modem_no) !== p.modem || (sender && sms.number !== sender)) continue;
+                    if (typeof sms.text !== 'string') continue;
+                    var text = sms.text.replace(/\s+/g, ' ').trim();
+                    if (!problem.test(text) || (exclude && exclude.test(text))) continue;
+                    var received = Date.parse(sms.receive_date);
+                    if (isNaN(received)) throw 'Invalid carrier SMS receipt time';
+                    if (received >= cutoff.getTime() && received <= now) {
+                        return 'warning';
+                    }
+                }
+                return 'ok';
+              preprocessing:
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      switch (value) {
+                          case 'disabled': return 0;
+                          case 'ok': return 1;
+                          case 'HTTP 403': return 2;
+                          case 'warning': return 3;
+                          default: throw 'Unknown carrier check result';
+                      }
+              valuemap:
+                name: 'SMSEagle carrier check'
+              tags:
+                - tag: SMSEagle
+                  value: Carrier
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              trigger_prototypes:
+                - uuid: c7c5e82956d14c3eb62036b374dd838b
+                  expression: |
+                    count(/SMSEagle by HTTP/modem.carrier.warning[{#MODEM.NUMBER}],#3)=3
+                    and last(/SMSEagle by HTTP/modem.carrier.warning[{#MODEM.NUMBER}],#3)=1
+                    and min(/SMSEagle by HTTP/modem.carrier.warning[{#MODEM.NUMBER}],#2)=3
+                  recovery_mode: NONE
+                  name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Carrier warning received'
+                  description: |
+                    Two successive polls detected a carrier warning after a clean poll. Check the original SMS on the gateway, verify SIM credit or service limits and confirm delivery before closing this event manually.
+                  priority: AVERAGE
+                  manual_close: 'YES'
+                  tags:
+                    - tag: SMSEagle
+                      value: Carrier
+                    - tag: Modem
+                      value: '{#MODEM.NUMBER}'
+                    - tag: scope
+                      value: capacity
+                - uuid: 160a908227ce4a0cae08b55682cc1635
+                  expression: 'nodata(/SMSEagle by HTTP/modem.carrier.warning[{#MODEM.NUMBER}],{$SMSEAGLE.MESSAGES.NODATA})=1'
+                  name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Carrier check unavailable'
+                  description: |
+                    Check the monitoring token, sender filter, regular expressions and gateway response. Both Disabled and Not enabled are valid states.
+                  priority: WARNING
+                  tags:
+                    - tag: SMSEagle
+                      value: Carrier
+                    - tag: Modem
+                      value: '{#MODEM.NUMBER}'
+                    - tag: scope
+                      value: availability
+            - uuid: 3e953fbd690e44958cf83e4835f44a7c
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: IMEI'
+              type: DEPENDENT
+              key: 'modem.imei[{#MODEM.NUMBER}]'
+              description: |
+                IMEI equipment identifier of modem #{#MODEM.NUMBER}, reported as text to preserve all digits. Identifies the modem hardware, not the installed SIM or its telephone number.
+                Use it to correlate gateway modem logs with a physical module. This is an informational inventory item with no dedicated alarm; an unavailable identifier alone does not establish a modem failure.
+              delay: '0'
+              history: 7d
+              value_type: CHAR
+              trends: '0'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$..[?(@.modem_no == ''{#MODEM.NUMBER}'')].imei.first()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: Unknown
+                - type: JAVASCRIPT
+                  parameters:
+                    - "return value === 'null' || value.trim() === '' ? 'Unknown' : value;"
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: modem.full_info
+              tags:
+                - tag: SMSEagle
+                  value: Modems
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: 258edf0426ef4a5a8a2d55585ba65da7
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: IMSI'
+              type: DEPENDENT
+              key: 'modem.imsi[{#MODEM.NUMBER}]'
+              description: |
+                IMSI mobile-subscriber identifier of the SIM in modem #{#MODEM.NUMBER}, reported as text to preserve all digits. Identifies the mobile subscription and is different from the SIM telephone number and the modem IMEI.
+                Useful for checking which SIM is installed after a replacement. An informational event flags a change between two known SIM identities.
+              delay: '0'
+              history: 7d
+              value_type: CHAR
+              trends: '0'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$..[?(@.modem_no == ''{#MODEM.NUMBER}'')].imsi.first()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: Unknown
+                - type: JAVASCRIPT
+                  parameters:
+                    - "return value === 'null' || value.trim() === '' ? 'Unknown' : value;"
+              master_item:
+                key: modem.full_info
+              tags:
+                - tag: SMSEagle
+                  value: Modems
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: f5fee65510b140eebd66d3e05718af59
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Network name'
+              type: DEPENDENT
+              key: 'modem.net_name[{#MODEM.NUMBER}]'
+              description: |
+                Mobile-network/operator name reported for modem #{#MODEM.NUMBER}. The gateway may return a name, an empty value or an unknown value depending on modem and registration state.
+                An operator name alone does not prove network registration or successful delivery. Check the SIM network registration item for that modem. A change between two known network names raises an informational event.
+              delay: '0'
+              history: 7d
+              value_type: CHAR
+              trends: '0'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$..[?(@.modem_no == ''{#MODEM.NUMBER}'')].net_name.first()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: Unknown
+                - type: JAVASCRIPT
+                  parameters:
+                    - "return value === 'null' || value.trim() === '' ? 'Unknown' : value;"
+              master_item:
+                key: modem.full_info
+              tags:
+                - tag: SMSEagle
+                  value: Modems
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: 0284510fbfad4a4395ea4ff57912d333
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Phone number'
+              type: DEPENDENT
+              key: 'modem.number[{#MODEM.NUMBER}]'
+              description: |
+                Telephone number reported by the SIM/modem API for modem #{#MODEM.NUMBER}. Some SIMs do not expose their own number, so Unknown or an empty value can occur even when SMS and calls work.
+                This is an informational item, not a delivery test or the notification recipient number configured in Zabbix. It has no dedicated alarm; check the SIM account or an actual received message to confirm the sending number.
+              delay: '0'
+              history: 7d
+              value_type: CHAR
+              trends: '0'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$..[?(@.modem_no == ''{#MODEM.NUMBER}'')].number.first()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: Unknown
+                - type: JAVASCRIPT
+                  parameters:
+                    - "return value === 'null' || value.trim() === '' ? 'Unknown' : value;"
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: modem.full_info
+              tags:
+                - tag: SMSEagle
+                  value: Modems
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: 268747619a3649178f333b9d4750c0d6
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Signal strength'
+              type: DEPENDENT
+              key: 'modem.signal_strength[{#MODEM.NUMBER}]'
+              description: |
+                Mobile-radio signal strength for modem #{#MODEM.NUMBER}. Higher valid readings indicate a stronger reported signal.
+
+                Values:
+                0-100 = Valid signal strength, in percent
+                101 = Unavailable (null, missing, invalid or out-of-range reading)
+
+                The low-signal alarm fires only while the modem is Enabled (1), the reading is valid (0-100), and it is below {$SMSE.MIN.SIGNAL.STRENGTH}. Disabled modems and Unavailable readings do not raise that alarm.
+
+                Strong signal alone does not prove SIM readiness, operator registration or successful SMS/call delivery. Check the SIM and registration items as well.
+              delay: '0'
+              history: 7d
+              units: '%'
+              valuemap:
+                name: 'SMSEagle signal strength'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$..[?(@.modem_no == ''{#MODEM.NUMBER}'')].signal_strength.first()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '101'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var signal = Number(value);
+                      return value.trim() === '' || value === 'null' || !isFinite(signal) || signal < 0 || signal > 100 ? 101 : signal;
+              master_item:
+                key: modem.full_info
+              tags:
+                - tag: SMSEagle
+                  value: Modems
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              trigger_prototypes:
+                - uuid: 8b537758b83a4944a2381dde8f7acbcb
+                  expression: 'last(/SMSEagle by HTTP/modem.status[{#MODEM.NUMBER}])=1 and last(/SMSEagle by HTTP/modem.signal_strength[{#MODEM.NUMBER}])<=100 and last(/SMSEagle by HTTP/modem.signal_strength[{#MODEM.NUMBER}])<{$SMSE.MIN.SIGNAL.STRENGTH}'
+                  name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Signal strength low'
+                  description: |
+                    Modem #{#MODEM.NUMBER} is enabled and its valid signal reading (0-100) is below {$SMSE.MIN.SIGNAL.STRENGTH}. Check antenna placement and coverage. Disabled modems and Unavailable (101) readings are excluded. Recovers when the expression is no longer true.
+                  opdata: '{ITEM.LASTVALUE2}'
+                  priority: AVERAGE
+                  manual_close: 'YES'
+                  tags:
+                    - tag: SMSEagle
+                      value: Modems
+                    - tag: Modem
+                      value: '{#MODEM.NUMBER}'
+                    - tag: scope
+                      value: performance
+            - uuid: 07bd2bf7f0024ebab4953c0e6dbd1001
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM network registration'
+              type: DEPENDENT
+              key: 'modem.sim_network_registration_status[{#MODEM.NUMBER}]'
+              description: |
+                Mobile-network registration of the SIM in modem #{#MODEM.NUMBER}.
+
+                Values:
+                0 = Not Registered
+                1 = Registered Home (home network)
+                2 = Searching
+                3 = Registration Denied
+                4 = Unknown/unset/unrecognized
+                5 = Registered Roaming
+                6 = Registered Emergency (emergency-only registration)
+
+                Home (1) and Roaming (5) are the accepted registered states. For an enabled modem, any other value raises SIM not registered. Disabled modems do not raise this alarm. API values Denied and Registration Denied both map to 3; Unset maps to 4.
+
+                If registration fails, check SIM activation, account restrictions, coverage and the gateway modem log. Registration alone does not confirm delivery.
+              delay: '0'
+              history: 7d
+              valuemap:
+                name: 'SMSEagle SIM network registration'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$..[?(@.modem_no == ''{#MODEM.NUMBER}'')].sim_network_registration_status.first()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: 'Unknown'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var map = {"Not Registered": 0, "Registered Home": 1, "Searching": 2, "Registration Denied": 3, "Denied": 3, "Unknown": 4, "Unset": 4, "Registered Roaming": 5, "Registered Emergency": 6};
+                      return map[value] !== undefined ? map[value] : 4;
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: modem.full_info
+              tags:
+                - tag: SMSEagle
+                  value: Modems
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              trigger_prototypes:
+                - uuid: c9ca524d64cf4f8a940bc2a4936e1767
+                  expression: 'last(/SMSEagle by HTTP/modem.status[{#MODEM.NUMBER}])=1 and last(/SMSEagle by HTTP/modem.sim_network_registration_status[{#MODEM.NUMBER}])<>1 and last(/SMSEagle by HTTP/modem.sim_network_registration_status[{#MODEM.NUMBER}])<>5'
+                  name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM not registered'
+                  description: |
+                    Enabled modem #{#MODEM.NUMBER} is neither Registered Home (1) nor Registered Roaming (5). Searching, Denied, Unknown, Not Registered and emergency-only registration all satisfy the expression. Inspect SIM activation, account restrictions, radio settings and modem logs. Disabling the modem also clears this expression.
+                  opdata: '{ITEM.LASTVALUE2}'
+                  priority: AVERAGE
+                  manual_close: 'YES'
+                  tags:
+                    - tag: SMSEagle
+                      value: Modems
+                    - tag: Modem
+                      value: '{#MODEM.NUMBER}'
+                    - tag: scope
+                      value: availability
+            - uuid: 22ccd566312843ada304ba5d883d7991
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM status'
+              type: DEPENDENT
+              key: 'modem.sim_status[{#MODEM.NUMBER}]'
+              description: |
+                SIM readiness in modem #{#MODEM.NUMBER}.
+
+                Values:
+                0 = Not Inserted
+                1 = Operational
+                2 = PIN Required
+                3 = PUK Required
+                4 = Error/Unknown Error/unrecognized state
+                5 = Modem Not Found
+
+                For an enabled modem, any state other than Operational (1) raises the SIM status warning. Disabled modems do not raise this alarm. A missing status also maps to Error (4), so inspect the raw modem response and log to distinguish a query problem from a SIM problem.
+
+                Operational means the SIM is ready; network registration is checked separately. If PIN/PUK is required, verify the SIM credentials before attempting another unlock.
+              delay: '0'
+              history: 7d
+              valuemap:
+                name: 'SMSEagle SIM status'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$..[?(@.modem_no == ''{#MODEM.NUMBER}'')].sim_status.first()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: 'Unknown'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var map = {"Not Inserted": 0, "Operational": 1, "PIN Required": 2, "PUK Required": 3, "Error": 4, "Unknown Error": 4, "Modem Not Found": 5};
+                      return map[value] !== undefined ? map[value] : 4;
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: modem.full_info
+              tags:
+                - tag: SMSEagle
+                  value: Modems
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              trigger_prototypes:
+                - uuid: 120f7a1e605e460699e4f1c67b1b50ed
+                  expression: 'last(/SMSEagle by HTTP/modem.status[{#MODEM.NUMBER}])=1 and last(/SMSEagle by HTTP/modem.sim_status[{#MODEM.NUMBER}])<>1'
+                  name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM not operational'
+                  description: |
+                    Enabled modem #{#MODEM.NUMBER} reports a SIM state other than Operational (1). Check whether the SIM is inserted, requires PIN/PUK, reports an error, or the modem is absent. Missing/unrecognized SIM status also maps to Error (4). Disabling the modem excludes it from this alarm.
+                  opdata: '{ITEM.LASTVALUE2}'
+                  priority: WARNING
+                  manual_close: 'YES'
+                  tags:
+                    - tag: SMSEagle
+                      value: Modems
+                    - tag: Modem
+                      value: '{#MODEM.NUMBER}'
+                    - tag: scope
+                      value: availability
+            - uuid: 40cd488d0b754913b575e9f074ed4b66
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Modem enabled'
+              type: DEPENDENT
+              key: 'modem.status[{#MODEM.NUMBER}]'
+              description: |
+                Administrative enable state of modem #{#MODEM.NUMBER}.
+
+                Values:
+                0 = Disabled
+                1 = Enabled
+                2 = Unknown (missing or invalid enabled flag)
+
+                A deliberately disabled modem is not treated as a failure. Signal, SIM readiness and network-registration alarms are evaluated only for Enabled (1). Unknown (2) raises the enable state unknown warning.
+
+                Enabled describes configuration, not successful operation: the SIM can still require a PIN, be unregistered or fail to send. Check the other modem items and delivery results.
+              delay: '0'
+              history: 7d
+              valuemap:
+                name: 'SMSEagle service status'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$..[?(@.modem_no == ''{#MODEM.NUMBER}'')].modem_enabled.first()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '2'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      if (value === 'true' || value === '1') return 1;
+                      if (value === 'false' || value === '0') return 0;
+                      return 2;
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: modem.full_info
+              tags:
+                - tag: SMSEagle
+                  value: Modems
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              trigger_prototypes:
+                - uuid: 374ae9d8b4ff432b87e9373b116444a2
+                  expression: 'last(/SMSEagle by HTTP/modem.status[{#MODEM.NUMBER}])=2'
+                  name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Modem enable state unknown'
+                  tags:
+                    - tag: SMSEagle
+                      value: Modems
+                    - tag: Modem
+                      value: '{#MODEM.NUMBER}'
+                    - tag: scope
+                      value: availability
+                  description: |
+                    The modem_enabled flag for modem #{#MODEM.NUMBER} is missing or invalid and maps to Unknown (2). Check the raw modem response and gateway API. A valid Disabled (0) or Enabled (1) value clears the expression; this alarm does not report an intentionally disabled modem as broken.
+                  opdata: '{ITEM.LASTVALUE}'
+                  priority: WARNING
+                  manual_close: 'YES'
+            - uuid: 7cc1950cc9a94e3e960a2decd48c0fa2
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Get SIM credit'
+              key: modem.credit.info[{#MODEM.NUMBER}]
+              description: Optional read-only collection. Inbox read permission allows the key holder to read SMS contents. Use only for prepaid SIMs with gateway-scheduled USSD replies. Only derived fields are returned. Disabled checks make no requests.
+              history: '0'
+              type: SCRIPT
+              value_type: TEXT
+              delay: 30m
+              trends: '0'
+              timeout: 20s
+              parameters:
+                - name: url
+                  value: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}'
+                - name: token
+                  value: '{$TOKEN.API.SMSEAGLE}'
+                - name: modem
+                  value: '{#MODEM.NUMBER}'
+                - name: enabled
+                  value: '{$SMSEAGLE.CREDIT.ENABLED:"{#MODEM.NUMBER}"}'
+                - name: sender
+                  value: '{$SMSEAGLE.CREDIT.SENDER:"{#MODEM.NUMBER}"}'
+                - name: amount
+                  value: '{$SMSEAGLE.CREDIT.BALANCE.REGEX:"{#MODEM.NUMBER}"}'
+                - name: expiry
+                  value: '{$SMSEAGLE.CREDIT.EXPIRY.REGEX:"{#MODEM.NUMBER}"}'
+                - name: order
+                  value: '{$SMSEAGLE.CREDIT.DATE.ORDER:"{#MODEM.NUMBER}"}'
+                - name: age
+                  value: '{$SMSEAGLE.CREDIT.MAX.AGE:"{#MODEM.NUMBER}"}'
+                - name: offset
+                  value: '{$SMSEAGLE.UTC.OFFSET}'
+              params: |
+                var p = JSON.parse(value);
+                if (p.enabled === '0') return '{"state":0}';
+                if (p.enabled !== '1') throw 'Expected enable flag 0 or 1';
+                if (!p.token) throw 'Missing monitoring token';
+                var now = Date.now(), req = new HttpRequest();
+                req.addHeader('access-token: ' + p.token);
+                function read(path) {
+                    var body = req.get(p.url.replace(/\/+$/, '') + '/api/v2/' + path);
+                    if (req.getStatus() === 403) return null;
+                    if (req.getStatus() !== 200) throw 'Gateway returned HTTP ' + req.getStatus();
+                    var data;
+                    try { data = JSON.parse(body); } catch (e) { throw 'Invalid gateway JSON'; }
+                    if (data === null || typeof data !== 'object') throw 'Invalid gateway response';
+                    return data;
+                }
+                function wall(time) {
+                    var shift = -new Date(time).getTimezoneOffset();
+                    if (p.offset !== 'local') {
+                        var m = /^([+-])(\d\d):([0-5]\d)$/.exec(p.offset);
+                        if (!m || +m[2] * 60 + +m[3] > 840) throw 'Expected local or a UTC offset within +/-14:00';
+                        shift = (m[1] === '-' ? -1 : 1) * (+m[2] * 60 + +m[3]);
+                    }
+                    return new Date(time + shift * 60000).toISOString().slice(0, 19);
+                }
+                function duration(s, maxDays) {
+                    var m = /^([1-9]\d*)([smhd])$/.exec(s);
+                    if (!m) throw 'Expected a duration such as 15m, 48h or 2d';
+                    var ms = +m[1] * {s: 1000, m: 60000, h: 3600000, d: 86400000}[m[2]];
+                    if (ms < 60000 || ms > maxDays * 86400000) throw 'Duration outside supported range';
+                    return ms;
+                }
+                var age = duration(p.age, 7);
+                if (age < 3600000) throw 'Minimum credit age is 1h';
+                var amount, expiry, order = p.order;
+                try {
+                    amount = new RegExp(p.amount, 'i');
+                    expiry = p.expiry.trim() ? new RegExp(p.expiry, 'i') : null;
+                } catch (e) { throw 'Invalid credit pattern'; }
+                if (amount.test('') || (expiry && expiry.test(''))) throw 'Empty credit pattern';
+                if (expiry && !/^(DMY|MDY|YMD)$/.test(order)) throw 'Invalid date order';
+                var sender = p.sender.trim(), cutoff = now - age - 86400000;
+                var rows = read('messages/inbox?attachments=0&modem_no=' + encodeURIComponent(p.modem)
+                    + (sender ? '&number=' + encodeURIComponent(sender) : '')
+                    + '&date_from=' + encodeURIComponent(wall(cutoff)));
+                if (rows === null) return '{"state":2}';
+                if (!Array.isArray(rows)) throw 'Invalid inbox response';
+                var best = 0, id = -1, balance, date;
+                for (var i = 0; i < rows.length; i++) {
+                    var r = rows[i];
+                    if (!r || !r.modem_no) throw 'Missing modem metadata';
+                    if (String(r.modem_no) !== p.modem || (sender && r.number !== sender) || typeof r.text !== 'string') continue;
+                    var text = r.text.replace(/\s+/g, ' ').trim(), match = amount.exec(text);
+                    if (!match) continue;
+                    var t = Date.parse(r.receive_date);
+                    if (isNaN(t)) throw 'Invalid reply timestamp';
+                    if (t > now || t < cutoff || t < best || (t === best && (+r.id || 0) <= id)) continue;
+                    best = t;
+                    id = +r.id || 0;
+                    balance = match[1];
+                    date = expiry && expiry.exec(text);
+                }
+                if (!best) return '{"state":3}';
+                var result = {state: 1, updated: Math.floor(best / 1000)};
+                if (now - best >= age) {
+                    result.state = 4;
+                    return JSON.stringify(result);
+                }
+                if (!balance || !/^-?\d+(?:[.,]\d+)?$/.test(balance)) throw 'Invalid credit amount capture';
+                result.balance = Number(balance.replace(',', '.'));
+                if (!isFinite(result.balance)) throw 'Invalid credit amount';
+                result.has_expiry = 0;
+                if (expiry) {
+                    var parts = date && date[1] && date[1].split(/[-.\/]/);
+                    if (parts && parts.length === 3 && /^\d{4}$/.test(parts[order.indexOf('Y')])) {
+                        var year = +parts[order.indexOf('Y')], month = +parts[order.indexOf('M')], day = +parts[order.indexOf('D')];
+                        var end = new Date(Date.UTC(year, month - 1, day));
+                        if (year >= 1000 && end.getUTCFullYear() === year && end.getUTCMonth() === month - 1 && end.getUTCDate() === day) {
+                            result.expiration = end.toISOString().slice(0, 10);
+                            result.days = (end.getTime() - Date.parse(wall(now).slice(0, 10) + 'T00:00:00Z')) / 86400000;
+                            result.has_expiry = 1;
+                        }
+                    }
+                    if (!result.has_expiry) result.state = 5;
+                }
+                return JSON.stringify(result);
+              tags:
+                - tag: SMSEagle
+                  value: Credit
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: SMSEagle
+                  value: Raw
+            - uuid: 26003d51ffe6439fbd0a83878abfe3bc
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM credit check'
+              key: modem.credit.state[{#MODEM.NUMBER}]
+              description: 0 = Disabled, 1 = OK, 2 = Not enabled. 3 = Waiting for reply, 4 = Stale reply, 5 = Invalid or missing expiration. On HTTP 403, check API permissions. Missing results do not overwrite previous measurements with zero.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.credit.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.state
+              tags:
+                - tag: SMSEagle
+                  value: Credit
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              valuemap:
+                name: SMSEagle credit check
+              trends: '0'
+            - uuid: ef8491fe83e04eaeba49f4915174f770
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM credit balance'
+              key: modem.credit.balance[{#MODEM.NUMBER}]
+              description: Latest fresh amount reported by the carrier, without a currency suffix. Zero is a valid balance. Check the reply timestamp and status before using this value.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.credit.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.balance
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Credit
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              value_type: FLOAT
+            - uuid: 59cfba617976488f8e84b178cbdff0c3
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM credit last update'
+              key: modem.credit.updated[{#MODEM.NUMBER}]
+              description: Receipt timestamp of the most recent matching reply. Polling the same message leaves this timestamp unchanged.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.credit.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.updated
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Credit
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              units: unixtime
+              trends: '0'
+            - uuid: 49303bc651344516b17b10c5d59f7810
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM credit expiration'
+              key: modem.credit.expiration[{#MODEM.NUMBER}]
+              description: Valid-through date in YYYY-MM-DD format, when supplied. Check the expiration availability flag before using an older value.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.credit.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.expiration
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Credit
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              value_type: CHAR
+              trends: '0'
+            - uuid: 17dc31bbde2445a7b5b4f90cd4373402
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM credit expiration available'
+              key: modem.credit.has_expiry[{#MODEM.NUMBER}]
+              description: 'Available (1) means the latest fresh balance includes a valid expiration date. Unavailable (0) means the date is absent, invalid or disabled. Check SIM credit status for stale or missing replies.'
+              valuemap:
+                name: SMSEagle credit expiration availability
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.credit.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.has_expiry
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Credit
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              trends: '0'
+            - uuid: d1ae1fde4ab34831b7be456629d74722
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM credit days remaining'
+              key: modem.credit.days[{#MODEM.NUMBER}]
+              units: '!days'
+              description: Calendar days until expiration in the gateway time zone. Zero means today. Negative values indicate an expired balance.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.credit.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.days
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Credit
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              value_type: FLOAT
+            - uuid: 464aa393e128459c84312ef59a26b81d
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Recent message errors'
+              key: modem.messages.error.recent[{#MODEM.NUMBER}]
+              description: Number of messages currently in the error folder inside the configured rolling window. Uses the existing count permission.
+              history: 7d
+              type: SCRIPT
+              delay: 1m
+              timeout: 20s
+              parameters:
+                - name: url
+                  value: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}'
+                - name: token
+                  value: '{$TOKEN.API.SMSEAGLE}'
+                - name: modem
+                  value: '{#MODEM.NUMBER}'
+                - name: window
+                  value: '{$SMSEAGLE.ERROR.WINDOW:"{#MODEM.NUMBER}"}'
+                - name: offset
+                  value: '{$SMSEAGLE.UTC.OFFSET}'
+              params: |
+                var p = JSON.parse(value);
+                if (!p.token) throw 'Missing monitoring token';
+                var now = Date.now(), req = new HttpRequest();
+                req.addHeader('access-token: ' + p.token);
+                function read(path) {
+                    var body = req.get(p.url.replace(/\/+$/, '') + '/api/v2/' + path);
+                    if (req.getStatus() !== 200) throw 'Gateway returned HTTP ' + req.getStatus();
+                    var data;
+                    try { data = JSON.parse(body); } catch (e) { throw 'Invalid gateway JSON'; }
+                    if (data === null || typeof data !== 'object') throw 'Invalid gateway response';
+                    return data;
+                }
+                function wall(time) {
+                    var shift = -new Date(time).getTimezoneOffset();
+                    if (p.offset !== 'local') {
+                        var m = /^([+-])(\d\d):([0-5]\d)$/.exec(p.offset);
+                        if (!m || +m[2] * 60 + +m[3] > 840) throw 'Expected local or a UTC offset within +/-14:00';
+                        shift = (m[1] === '-' ? -1 : 1) * (+m[2] * 60 + +m[3]);
+                    }
+                    return new Date(time + shift * 60000).toISOString().slice(0, 19);
+                }
+                function duration(s, maxDays) {
+                    var m = /^([1-9]\d*)([smhd])$/.exec(s);
+                    if (!m) throw 'Expected a duration such as 15m, 48h or 2d';
+                    var ms = +m[1] * {s: 1000, m: 60000, h: 3600000, d: 86400000}[m[2]];
+                    if (ms < 60000 || ms > maxDays * 86400000) throw 'Duration outside supported range';
+                    return ms;
+                }
+                var body = read('messages/count/error?date_from=' + encodeURIComponent(wall(now - duration(p.window, 1)))
+                    + '&modem_no=' + encodeURIComponent(p.modem));
+                if (typeof body.error !== 'number' || body.error < 0 || body.error % 1 !== 0) throw 'Invalid error count';
+                return body.error;
+              tags:
+                - tag: SMSEagle
+                  value: Messages
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: 9221080e1ec74a13b6f869ef4feaa236
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Get SMS usage'
+              key: modem.usage.info[{#MODEM.NUMBER}]
+              description: Optional read-only collection. Requires Get SMS used count. Only derived fields are returned. Disabled checks make no requests.
+              history: '0'
+              type: SCRIPT
+              value_type: TEXT
+              delay: 15m
+              trends: '0'
+              timeout: 20s
+              parameters:
+                - name: url
+                  value: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}'
+                - name: token
+                  value: '{$TOKEN.API.SMSEAGLE}'
+                - name: modem
+                  value: '{#MODEM.NUMBER}'
+                - name: enabled
+                  value: '{$SMSEAGLE.USAGE.ENABLED:"{#MODEM.NUMBER}"}'
+                - name: offset
+                  value: '{$SMSEAGLE.UTC.OFFSET}'
+              params: |
+                var p = JSON.parse(value);
+                if (p.enabled === '0') return '{"state":0}';
+                if (p.enabled !== '1') throw 'Expected enable flag 0 or 1';
+                if (!p.token) throw 'Missing monitoring token';
+                var now = Date.now(), req = new HttpRequest();
+                req.addHeader('access-token: ' + p.token);
+                function read(path) {
+                    var body = req.get(p.url.replace(/\/+$/, '') + '/api/v2/' + path);
+                    if (req.getStatus() === 403) return null;
+                    if (req.getStatus() !== 200) throw 'Gateway returned HTTP ' + req.getStatus();
+                    var data;
+                    try { data = JSON.parse(body); } catch (e) { throw 'Invalid gateway JSON'; }
+                    if (data === null || typeof data !== 'object') throw 'Invalid gateway response';
+                    return data;
+                }
+                function wall(time) {
+                    var shift = -new Date(time).getTimezoneOffset();
+                    if (p.offset !== 'local') {
+                        var m = /^([+-])(\d\d):([0-5]\d)$/.exec(p.offset);
+                        if (!m || +m[2] * 60 + +m[3] > 840) throw 'Expected local or a UTC offset within +/-14:00';
+                        shift = (m[1] === '-' ? -1 : 1) * (+m[2] * 60 + +m[3]);
+                    }
+                    return new Date(time + shift * 60000).toISOString().slice(0, 19);
+                }
+                var today = wall(now).slice(0, 10), first = today.slice(0, 8) + '01';
+                function used(from) {
+                    var result = read('modem/sms_used/sent/' + from + '/' + today + '?modem_no=' + encodeURIComponent(p.modem));
+                    if (result === null) return null;
+                    if (typeof result.sent !== 'number' || result.sent < 0 || result.sent % 1 !== 0) throw 'Invalid sent SMS count';
+                    return result.sent;
+                }
+                var day = used(today);
+                if (day === null) return '{"state":2}';
+                var month = first === today ? day : used(first);
+                if (month === null) return '{"state":2}';
+                return JSON.stringify({state: 1, today: day, month: month});
+              tags:
+                - tag: SMSEagle
+                  value: Usage
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: SMSEagle
+                  value: Raw
+            - uuid: 85096d0d99794301983c17e1a8a95795
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SMS usage check'
+              key: modem.usage.state[{#MODEM.NUMBER}]
+              description: 0 = Disabled, 1 = OK, 2 = Not enabled. On HTTP 403, check API permissions. Missing results do not overwrite previous measurements with zero.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.usage.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.state
+              tags:
+                - tag: SMSEagle
+                  value: Usage
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              valuemap:
+                name: SMSEagle optional check
+              trends: '0'
+            - uuid: abbdbe342f1b47c5a6a5092d94acec93
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SMS used today'
+              key: modem.usage.today[{#MODEM.NUMBER}]
+              description: Outgoing SMS units counted by the gateway since local midnight. A multipart message can consume multiple units.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.usage.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.today
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Usage
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: 4d983998823e42a1a9ce11d18acb818f
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SMS used this month'
+              key: modem.usage.month[{#MODEM.NUMBER}]
+              description: Outgoing SMS units since the first day of this calendar month in the gateway time zone. The carrier billing cycle can differ.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.usage.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.month
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Usage
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: 726aebef8af64a5bbb7d147cf4be82a6
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Get SMS delivery reports'
+              key: modem.delivery.info[{#MODEM.NUMBER}]
+              description: Optional read-only collection. The Read SMS/MMS messages permission gives the key holder access to message contents. Only derived fields are returned. Disabled checks make no requests.
+              history: '0'
+              type: SCRIPT
+              value_type: TEXT
+              delay: 5m
+              trends: '0'
+              timeout: 20s
+              parameters:
+                - name: url
+                  value: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}'
+                - name: token
+                  value: '{$TOKEN.API.SMSEAGLE}'
+                - name: modem
+                  value: '{#MODEM.NUMBER}'
+                - name: enabled
+                  value: '{$SMSEAGLE.DELIVERY.ENABLED:"{#MODEM.NUMBER}"}'
+                - name: window
+                  value: '{$SMSEAGLE.DELIVERY.WINDOW:"{#MODEM.NUMBER}"}'
+                - name: wait
+                  value: '{$SMSEAGLE.DELIVERY.WAIT:"{#MODEM.NUMBER}"}'
+                - name: offset
+                  value: '{$SMSEAGLE.UTC.OFFSET}'
+              params: |
+                var p = JSON.parse(value);
+                if (p.enabled === '0') return '{"state":0}';
+                if (p.enabled !== '1') throw 'Expected enable flag 0 or 1';
+                if (!p.token) throw 'Missing monitoring token';
+                var now = Date.now(), req = new HttpRequest();
+                req.addHeader('access-token: ' + p.token);
+                function read(path) {
+                    var body = req.get(p.url.replace(/\/+$/, '') + '/api/v2/' + path);
+                    if (req.getStatus() === 403) return null;
+                    if (req.getStatus() !== 200) throw 'Gateway returned HTTP ' + req.getStatus();
+                    var data;
+                    try { data = JSON.parse(body); } catch (e) { throw 'Invalid gateway JSON'; }
+                    if (data === null || typeof data !== 'object') throw 'Invalid gateway response';
+                    return data;
+                }
+                function wall(time) {
+                    var shift = -new Date(time).getTimezoneOffset();
+                    if (p.offset !== 'local') {
+                        var m = /^([+-])(\d\d):([0-5]\d)$/.exec(p.offset);
+                        if (!m || +m[2] * 60 + +m[3] > 840) throw 'Expected local or a UTC offset within +/-14:00';
+                        shift = (m[1] === '-' ? -1 : 1) * (+m[2] * 60 + +m[3]);
+                    }
+                    return new Date(time + shift * 60000).toISOString().slice(0, 19);
+                }
+                function duration(s, maxDays) {
+                    var m = /^([1-9]\d*)([smhd])$/.exec(s);
+                    if (!m) throw 'Expected a duration such as 15m, 48h or 2d';
+                    var ms = +m[1] * {s: 1000, m: 60000, h: 3600000, d: 86400000}[m[2]];
+                    if (ms < 60000 || ms > maxDays * 86400000) throw 'Duration outside supported range';
+                    return ms;
+                }
+                var windowMs = duration(p.window, 1), wait = duration(p.wait, 1), cutoff = now - windowMs;
+                if (wait >= windowMs) throw 'Delivery window must exceed report wait';
+                var query = '?attachments=0&modem_no=' + encodeURIComponent(p.modem)
+                    + '&date_from=' + encodeURIComponent(wall(cutoff));
+                var out = {state: 1, delivered: 0, failed: 0, errors: 0, pending: 0, overdue: 0, no_report: 0, other: 0};
+                var latest = 0, seen = {}, folders = ['error', 'sent'];
+                for (var j = 0; j < folders.length; j++) {
+                    var rows = read('messages/' + folders[j] + query);
+                    if (rows === null) return '{"state":2}';
+                    if (!Array.isArray(rows)) throw 'Invalid delivery response';
+                    for (var i = 0; i < rows.length; i++) {
+                        var r = rows[i];
+                        if (!r || !r.modem_no || r.id === undefined || r.id === null) throw 'Missing delivery metadata';
+                        if (String(r.modem_no) !== p.modem) continue;
+                        var sent = Date.parse(r.sending_date || r.insert_date || r.update_date);
+                        if (isNaN(sent)) throw 'Invalid message timestamp';
+                        if (sent < cutoff || sent > now || seen['id' + r.id]) continue;
+                        seen['id' + r.id] = true;
+                        var failure = false;
+                        switch (r.status) {
+                            case 'delivery_failed': out.failed++; failure = true; break;
+                            case 'sending_error':
+                            case 'error': out.errors++; failure = true; break;
+                            case 'delivery_ok': out.delivered++; break;
+                            case 'delivery_pending':
+                                out.pending++;
+                                if (now - sent >= wait) out.overdue++;
+                                break;
+                            case 'sending_ok_no_report': out.no_report++; break;
+                            default:
+                                if (!r.status && folders[j] === 'error') { out.errors++; failure = true; }
+                                else out.other++;
+                        }
+                        if (failure) {
+                            var updated = Date.parse(r.update_date || r.sending_date || r.insert_date);
+                            if (isNaN(updated)) throw 'Invalid error timestamp';
+                            if (updated >= latest) {
+                                latest = updated;
+                                out.code = typeof r.error_code === 'number' && r.error_code % 1 === 0 ? String(r.error_code) : 'Unavailable';
+                            }
+                        }
+                    }
+                }
+                if (!latest) out.code = 'No recent error';
+                return JSON.stringify(out);
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: SMSEagle
+                  value: Raw
+            - uuid: 5b8c70ecfdd74d948384120c9cc23a59
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SMS delivery check'
+              key: modem.delivery.state[{#MODEM.NUMBER}]
+              description: 0 = Disabled, 1 = OK, 2 = Not enabled. On HTTP 403, check API permissions. Missing results do not overwrite previous measurements with zero.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.delivery.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.state
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              valuemap:
+                name: SMSEagle optional check
+              trends: '0'
+            - uuid: ce123f2923e2488db7877ca2f2729c0e
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Confirmed SMS deliveries'
+              key: modem.delivery.delivered[{#MODEM.NUMBER}]
+              description: Messages marked delivery_ok in the recent window.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.delivery.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.delivered
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: e7dd4582b72b40029de86ef8b88f48ba
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Failed SMS deliveries'
+              key: modem.delivery.failed[{#MODEM.NUMBER}]
+              description: Explicit delivery_failed reports in the recent window.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.delivery.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.failed
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: f9c589801cc34b879a3f561f33c19449
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SMS sending errors'
+              key: modem.delivery.errors[{#MODEM.NUMBER}]
+              description: Gateway sending_error and error records in the recent window.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.delivery.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.errors
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: 0d66e503114547b1ad62d3ed0673c6f0
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Pending SMS delivery reports'
+              key: modem.delivery.pending[{#MODEM.NUMBER}]
+              description: Messages marked delivery_pending, including recent and overdue reports.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.delivery.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.pending
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: 77fd2e5c571e4175a6370b842991b39b
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Overdue SMS delivery reports'
+              key: modem.delivery.overdue[{#MODEM.NUMBER}]
+              description: Pending delivery reports older than the configured wait. Missing confirmation does not establish failure.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.delivery.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.overdue
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: 5532e817dba54657a2af74cb44feb5e1
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SMS sent without a report'
+              key: modem.delivery.no_report[{#MODEM.NUMBER}]
+              description: Messages marked sending_ok_no_report. The gateway sent them without confirmation. No failure alarm is raised.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.delivery.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.no_report
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: ccd413cbf5fb42e3a4557f0c11e87f25
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Other SMS delivery states'
+              key: modem.delivery.other[{#MODEM.NUMBER}]
+              description: Other statuses, including sending_ok, delivery_unknown and reserved. No successful delivery is inferred.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.delivery.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.other
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+            - uuid: 1f5b9d995e4b462a83d5ca4499a4375e
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Last SMS error code'
+              key: modem.delivery.code[{#MODEM.NUMBER}]
+              description: Most recent sending or delivery failure in the window. Zero is a valid code. Unavailable means the API supplied no code.
+              history: 7d
+              type: DEPENDENT
+              delay: '0'
+              master_item:
+                key: modem.delivery.info[{#MODEM.NUMBER}]
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.code
+                  error_handler: DISCARD_VALUE
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+              value_type: CHAR
+              trends: '0'
+          trigger_prototypes:
+            - uuid: ab5c674e6f004c0f9872fdde751474c6
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM identity changed'
+              expression: count(/SMSEagle by HTTP/modem.imsi[{#MODEM.NUMBER}],#2)=2 and last(/SMSEagle by HTTP/modem.imsi[{#MODEM.NUMBER}])<>"Unknown" and last(/SMSEagle by HTTP/modem.imsi[{#MODEM.NUMBER}],#2)<>"Unknown" and last(/SMSEagle by HTTP/modem.imsi[{#MODEM.NUMBER}])<>last(/SMSEagle by HTTP/modem.imsi[{#MODEM.NUMBER}],#2)
+              description: Two successive known values differ. Check the planned SIM replacement or roaming status. The event clears on the next unchanged sample.
+              priority: INFO
+              tags:
+                - tag: SMSEagle
+                  value: Modems
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: notice
+            - uuid: 41c4d2d39b3042ecbade89ad7cdfb039
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Mobile network changed'
+              expression: count(/SMSEagle by HTTP/modem.net_name[{#MODEM.NUMBER}],#2)=2 and last(/SMSEagle by HTTP/modem.net_name[{#MODEM.NUMBER}])<>"Unknown" and last(/SMSEagle by HTTP/modem.net_name[{#MODEM.NUMBER}],#2)<>"Unknown" and last(/SMSEagle by HTTP/modem.net_name[{#MODEM.NUMBER}])<>last(/SMSEagle by HTTP/modem.net_name[{#MODEM.NUMBER}],#2)
+              description: Two successive known values differ. Check the planned SIM replacement or roaming status. The event clears on the next unchanged sample.
+              priority: INFO
+              tags:
+                - tag: SMSEagle
+                  value: Modems
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: notice
+            - uuid: d8d2bd9145b24a9e80aba28a2dbb5d97
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM credit collection unavailable'
+              expression: nodata(/SMSEagle by HTTP/modem.credit.state[{#MODEM.NUMBER}],90m)=1
+              description: No recent check status. Check the API connection, credentials, macro values and response format. Disabled and forbidden checks return a numeric status.
+              priority: WARNING
+              tags:
+                - tag: SMSEagle
+                  value: Credit
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: availability
+            - uuid: d4af323e934a4e5498ccb446fe70f1fe
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM credit low'
+              expression: (last(/SMSEagle by HTTP/modem.credit.state[{#MODEM.NUMBER}])=1 or last(/SMSEagle by HTTP/modem.credit.state[{#MODEM.NUMBER}])=5) and {$SMSEAGLE.CREDIT.MIN:"{#MODEM.NUMBER}"}>0 and last(/SMSEagle by HTTP/modem.credit.balance[{#MODEM.NUMBER}])<{$SMSEAGLE.CREDIT.MIN:"{#MODEM.NUMBER}"}
+              description: A fresh carrier reply reports less than the configured balance threshold. Verify the SIM and top up if needed.
+              priority: WARNING
+              tags:
+                - tag: SMSEagle
+                  value: Credit
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: capacity
+            - uuid: ae77a0d22f974e10a468bc9757ff154e
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM credit expires soon'
+              expression: last(/SMSEagle by HTTP/modem.credit.state[{#MODEM.NUMBER}])=1 and last(/SMSEagle by HTTP/modem.credit.has_expiry[{#MODEM.NUMBER}])=1 and {$SMSEAGLE.CREDIT.DAYS.MIN:"{#MODEM.NUMBER}"}>0 and last(/SMSEagle by HTTP/modem.credit.days[{#MODEM.NUMBER}])<{$SMSEAGLE.CREDIT.DAYS.MIN:"{#MODEM.NUMBER}"}
+              description: The expiration date is near or has passed. Check the prepaid plan and renew it in time.
+              priority: WARNING
+              tags:
+                - tag: SMSEagle
+                  value: Credit
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: capacity
+            - uuid: a0efcdc7d62147e68790da51464a0e2a
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM credit reply missing or stale'
+              expression: last(/SMSEagle by HTTP/modem.credit.state[{#MODEM.NUMBER}])=4 or (last(/SMSEagle by HTTP/modem.credit.state[{#MODEM.NUMBER}])=3 and nodata(/SMSEagle by HTTP/modem.credit.balance[{#MODEM.NUMBER}],{$SMSEAGLE.CREDIT.MAX.AGE:"{#MODEM.NUMBER}"})=1)
+              description: No fresh matching reply. Check the gateway USSD schedule, operator code, sender and amount pattern. A new item gets a grace period before a missing reply alerts.
+              priority: WARNING
+              tags:
+                - tag: SMSEagle
+                  value: Credit
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: availability
+            - uuid: 5e9beaa5bb8341bb8c9005aefc988efd
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SIM credit expiration unreadable'
+              expression: last(/SMSEagle by HTTP/modem.credit.state[{#MODEM.NUMBER}])=5
+              description: The balance matched but the configured date did not. Correct the date pattern and order or clear the expiration pattern for balance-only replies.
+              priority: INFO
+              tags:
+                - tag: SMSEagle
+                  value: Credit
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: notice
+            - uuid: 81b67f6dab8549adbc4d4ef5b5d845ed
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Too many recent message errors'
+              expression: '{$SMSEAGLE.ERROR.WINDOW.MAX:"{#MODEM.NUMBER}"}>0 and last(/SMSEagle by HTTP/modem.messages.error.recent[{#MODEM.NUMBER}])>={$SMSEAGLE.ERROR.WINDOW.MAX:"{#MODEM.NUMBER}"}'
+              description: Recent errors reached the configured threshold. Review the error folder and operator responses.
+              priority: WARNING
+              tags:
+                - tag: SMSEagle
+                  value: Messages
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: availability
+            - uuid: 59895157b0e04eafaf8027bf363e7774
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: Recent error count unavailable'
+              expression: nodata(/SMSEagle by HTTP/modem.messages.error.recent[{#MODEM.NUMBER}],{$SMSEAGLE.MESSAGES.NODATA})=1
+              description: No recent result from the rolling count request. Check the message count permission and time window.
+              priority: WARNING
+              tags:
+                - tag: SMSEagle
+                  value: Messages
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: availability
+            - uuid: 05c5d252961d4416a2ec6850ea1b17e2
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SMS usage collection unavailable'
+              expression: nodata(/SMSEagle by HTTP/modem.usage.state[{#MODEM.NUMBER}],45m)=1
+              description: No recent check status. Check the API connection, credentials, macro values and response format. Disabled and forbidden checks return a numeric status.
+              priority: WARNING
+              tags:
+                - tag: SMSEagle
+                  value: Usage
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: availability
+            - uuid: 28520f2bd35b41f2b4c23bb7d4b85da5
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SMS delivery collection unavailable'
+              expression: nodata(/SMSEagle by HTTP/modem.delivery.state[{#MODEM.NUMBER}],15m)=1
+              description: No recent check status. Check the API connection, credentials, macro values and response format. Disabled and forbidden checks return a numeric status.
+              priority: WARNING
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: availability
+            - uuid: 2b95b72fa9c3454abba95737aa28196a
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SMS delivery failed'
+              expression: last(/SMSEagle by HTTP/modem.delivery.state[{#MODEM.NUMBER}])=1 and last(/SMSEagle by HTTP/modem.delivery.failed[{#MODEM.NUMBER}])>0
+              description: The carrier returned an explicit failed delivery report. The event clears when no matching messages remain in the rolling window.
+              priority: WARNING
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: availability
+            - uuid: 5d449db122d3410eafc446f1a18fc039
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SMS sending failed'
+              expression: last(/SMSEagle by HTTP/modem.delivery.state[{#MODEM.NUMBER}])=1 and last(/SMSEagle by HTTP/modem.delivery.errors[{#MODEM.NUMBER}])>0
+              description: Check the most recent error code and gateway logs. The event clears when no matching messages remain in the rolling window.
+              priority: WARNING
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: availability
+            - uuid: a0eddd45dbb44029a55906ca0a41fd14
+              name: 'SMSEagle: Modem #{#MODEM.NUMBER}: SMS reports overdue'
+              expression: last(/SMSEagle by HTTP/modem.delivery.state[{#MODEM.NUMBER}])=1 and last(/SMSEagle by HTTP/modem.delivery.overdue[{#MODEM.NUMBER}])>0
+              description: Check support for delivery reports and the configured report wait. An overdue report does not prove a delivery failure. The event clears when no matching messages remain in the rolling window.
+              priority: WARNING
+              tags:
+                - tag: SMSEagle
+                  value: Delivery
+                - tag: Modem
+                  value: '{#MODEM.NUMBER}'
+                - tag: scope
+                  value: performance
+          master_item:
+            key: modem.full_info
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  // Zabbix LLD JavaScript preprocessing step
+                  var data = JSON.parse(value);
+                  var result = [];
+                  for (var i = 0; i < data.length; i++) {
+                      result.push({
+                          "{#MODEM.NUMBER}": data[i].modem_no
+                      });
+                  }
+                  return JSON.stringify(result);
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        # ========== Temperature sensor discovery ==========
+        - uuid: 2543f2bd99bf4a028974fb1ab495f7d9
+          name: 'SMSEagle: Temperature sensor discovery'
+          type: SCRIPT
+          key: device.temp.discovery
+          description: |
+            Checks temperature-sensor IDs 1-4 once per hour. Existing sensors, including disabled sensors, are discovered so their enable state remains visible.
+            Only HTTP 404 means the sensor ID does not exist and is skipped. Other HTTP errors, invalid JSON and missing/non-boolean enabled flags fail discovery instead of silently reporting an empty inventory. A successful empty result means all four IDs returned HTTP 404.
+            Per-sensor status is refreshed every five minutes separately from discovery. The API does not provide a sensor-list endpoint; IDs outside 1-4 are outside this template's default discovery range.
+          delay: 1h
+          timeout: 30s
+          params: |
+            var baseUrl = '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}/api/v2/device/temperature_sensor';
+            var token = '{$TOKEN.API.SMSEAGLE}';
+            var result = [];
+            for (var i = 1; i <= 4; i++) {
+                var req = new HttpRequest();
+                req.addHeader('access-token: ' + token);
+                var resp = req.get(baseUrl + '/' + i + '/status');
+                if (req.getStatus() === 404) continue;
+                if (req.getStatus() !== 200) throw 'Sensor ' + i + ': HTTP ' + req.getStatus();
+                var data = JSON.parse(resp);
+                if (!data || typeof data.enabled !== 'boolean') throw 'Sensor ' + i + ': invalid enabled flag';
+                result.push({
+                    "{#SENSOR.ID}": String(i),
+                    "{#SENSOR.ENABLED}": data.enabled ? "1" : "0",
+                    "{#SENSOR.STATUS}": data.status || "unknown"
+                });
+            }
+            return JSON.stringify(result);
+          item_prototypes:
+            - uuid: 3863a9f651304e41a083440f47a71719
+              name: 'SMSEagle: Temperature sensor #{#SENSOR.ID}: Get readings'
+              type: HTTP_AGENT
+              key: 'device.temp.read[{#SENSOR.ID}]'
+              description: |
+                Raw JSON reading from temperature sensor #{#SENSOR.ID}, requested every five minutes in degrees Celsius. Supplies the dependent temperature and humidity items.
+                The request has a 10-second timeout and this raw item retains no history. Availability of temperature and humidity depends on the fitted sensor and the gateway response.
+              delay: 5m
+              history: '0'
+              value_type: TEXT
+              trends: '0'
+              timeout: 10s
+              url: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}/api/v2/device/temperature_sensor/{#SENSOR.ID}/read?scale=celsius'
+              headers:
+                - name: access-token
+                  value: '{$TOKEN.API.SMSEAGLE}'
+              tags:
+                - tag: SMSEagle
+                  value: Sensors
+                - tag: Sensor
+                  value: '{#SENSOR.ID}'
+                - tag: SMSEagle
+                  value: Raw
+            - uuid: 00c3ebe333294255ba5d581fc70a9a97
+              name: 'SMSEagle: Temperature sensor #{#SENSOR.ID}: Temperature'
+              type: DEPENDENT
+              key: 'device.temp.temperature[{#SENSOR.ID}]'
+              description: |
+                Temperature measured by sensor #{#SENSOR.ID}, in degrees Celsius. Negative and zero readings are valid. Missing/null/non-numeric values are discarded instead of inventing a reading.
+                The high-temperature alarm requires an enabled, active sensor, recent temperature data and a recently changing sample timestamp. It fires above {$SMSEAGLE.TEMP.HIGH} and clears when that expression is no longer true.
+                A separate Sensor readings stopped warning detects no new sample timestamp or no valid temperature for {$SMSEAGLE.SENSOR.NODATA.TIMEOUT}. Last check on this item is the Zabbix storage time; use Sample time to see the gateway measurement timestamp.
+              delay: '0'
+              history: 7d
+              value_type: FLOAT
+              units: °C
+              preprocessing:
+              - type: JSONPATH
+                parameters:
+                - $.temperature
+                error_handler: DISCARD_VALUE
+              - type: JAVASCRIPT
+                parameters:
+                - |
+                  if (value === 'null' || value.trim() === '') return null;
+                  var n = Number(value);
+                  if (!isFinite(n)) return null;
+                  return n;
+              - type: DISCARD_UNCHANGED_HEARTBEAT
+                parameters:
+                - 15m
+              master_item:
+                key: 'device.temp.read[{#SENSOR.ID}]'
+              tags:
+                - tag: SMSEagle
+                  value: Sensors
+                - tag: Sensor
+                  value: '{#SENSOR.ID}'
+            - uuid: a406609e54da4b96959a24f49112198b
+              name: 'SMSEagle: Temperature sensor #{#SENSOR.ID}: Humidity'
+              type: DEPENDENT
+              key: 'device.temp.humidity[{#SENSOR.ID}]'
+              description: |
+                Relative humidity reported by sensor #{#SENSOR.ID}, in percent (0-100). Humidity is optional; external temperature-only probes may omit it.
+                Missing, null, non-numeric or out-of-range humidity is discarded, never replaced with 0. A valid zero remains a real reading. The last stored value may remain visible with an older Last check time. Check the raw response and sample time when assessing freshness.
+                No dedicated humidity alarm is configured.
+              delay: '0'
+              history: 7d
+              value_type: FLOAT
+              units: '%'
+              preprocessing:
+              - type: JSONPATH
+                parameters:
+                - $.humidity
+                error_handler: DISCARD_VALUE
+              - type: JAVASCRIPT
+                parameters:
+                - |
+                  if (value === 'null' || value.trim() === '') return null;
+                  var n = Number(value);
+                  if (!isFinite(n)) return null;
+                  if (n < 0 || n > 100) return null;
+                  return n;
+              - type: DISCARD_UNCHANGED_HEARTBEAT
+                parameters:
+                - 15m
+              master_item:
+                key: 'device.temp.read[{#SENSOR.ID}]'
+              tags:
+                - tag: SMSEagle
+                  value: Sensors
+                - tag: Sensor
+                  value: '{#SENSOR.ID}'
+            - uuid: 519a79219d114c4d88c3f8ac30582b10
+              name: 'SMSEagle: Temperature sensor #{#SENSOR.ID}: Get sensor status'
+              type: HTTP_AGENT
+              key: device.temp.status.info[{#SENSOR.ID}]
+              delay: 5m
+              history: '0'
+              value_type: TEXT
+              trends: '0'
+              timeout: 10s
+              description: |
+                Raw sensor status, collected every five minutes. Supplies the enabled flag and active/disconnected state. HTTP failure is detected by missing enabled-state data; this raw item retains no history.
+              url: '{$SCHEMA.API.SMSEAGLE}://{$HOST.API.SMSEAGLE}/api/v2/device/temperature_sensor/{#SENSOR.ID}/status'
+              headers:
+              - name: access-token
+                value: '{$TOKEN.API.SMSEAGLE}'
+              tags:
+                - tag: SMSEagle
+                  value: Sensors
+                - tag: Sensor
+                  value: '{#SENSOR.ID}'
+                - tag: SMSEagle
+                  value: Raw
+            - type: DEPENDENT
+              delay: '0'
+              history: 7d
+              tags:
+                - tag: SMSEagle
+                  value: Sensors
+                - tag: Sensor
+                  value: '{#SENSOR.ID}'
+              uuid: 95475e0f96634b4bb48bb9d0c15b33c6
+              name: 'SMSEagle: Temperature sensor #{#SENSOR.ID}: Enabled'
+              key: device.temp.enabled[{#SENSOR.ID}]
+              description: |
+                Administrative sensor enable state.
+
+                Values:
+                0 = Disabled
+                1 = Enabled
+                2 = Unknown (missing/null/invalid flag)
+
+                A disabled sensor is not treated as a failure. Unknown or missing status data raises Sensor status unavailable. Temperature and reading-progress alarms require Enabled (1).
+              valuemap:
+                name: SMSEagle service status
+              preprocessing:
+              - type: JSONPATH
+                parameters:
+                - $.enabled
+                error_handler: CUSTOM_VALUE
+                error_handler_params: '2'
+              - type: JAVASCRIPT
+                parameters:
+                - |
+                  if (value === 'true' || value === '1') return 1;
+                  if (value === 'false' || value === '0') return 0;
+                  return 2;
+              - type: DISCARD_UNCHANGED_HEARTBEAT
+                parameters:
+                - 15m
+              master_item:
+                key: device.temp.status.info[{#SENSOR.ID}]
+            - type: DEPENDENT
+              delay: '0'
+              history: 7d
+              tags:
+                - tag: SMSEagle
+                  value: Sensors
+                - tag: Sensor
+                  value: '{#SENSOR.ID}'
+              uuid: cf7bfc0008ab4f569cd2a41c5e169a5e
+              name: 'SMSEagle: Temperature sensor #{#SENSOR.ID}: Connection status'
+              key: device.temp.status[{#SENSOR.ID}]
+              description: |
+                Sensor connectivity reported by the gateway.
+
+                Values:
+                0 = Disconnected
+                1 = Active
+                2 = Unknown (missing/null/unrecognized status)
+
+                An enabled sensor that is disconnected or unknown raises Sensor status unavailable. Disabled sensors do not raise a connectivity alarm. Active alone does not prove that sample timestamps are advancing.
+              valuemap:
+                name: SMSEagle sensor status
+              preprocessing:
+              - type: JSONPATH
+                parameters:
+                - $.status
+                error_handler: CUSTOM_VALUE
+                error_handler_params: unknown
+              - type: JAVASCRIPT
+                parameters:
+                - |
+                  return value === 'active' ? 1 : value === 'disconnected' ? 0 : 2;
+              - type: DISCARD_UNCHANGED_HEARTBEAT
+                parameters:
+                - 15m
+              master_item:
+                key: device.temp.status.info[{#SENSOR.ID}]
+            - type: DEPENDENT
+              delay: '0'
+              history: 7d
+              tags:
+                - tag: SMSEagle
+                  value: Sensors
+                - tag: Sensor
+                  value: '{#SENSOR.ID}'
+              uuid: 418d62948b494eaabcc66a5d8e537308
+              name: 'SMSEagle: Temperature sensor #{#SENSOR.ID}: Last sample time'
+              key: device.temp.sample_time[{#SENSOR.ID}]
+              value_type: CHAR
+              trends: '0'
+              description: |
+                Measurement timestamp returned by the gateway with the reading. It uses the gateway's local time and is displayed as text without timezone conversion.
+                Only changed timestamps are stored. If the gateway keeps returning the same old sample, this item stops receiving new values and Sensor readings stopped fires after {$SMSEAGLE.SENSOR.NODATA.TIMEOUT}, for an enabled and active sensor.
+                This detects lack of sample progress after collection starts; it does not calculate the absolute age of the first sample or assume the Zabbix and gateway timezones are equal.
+              preprocessing:
+              - type: JSONPATH
+                parameters:
+                - $.date
+              - type: JAVASCRIPT
+                parameters:
+                - |
+                  if (!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:?\d{2})?$/.test(value)) throw 'Invalid sensor timestamp';
+                  return value;
+              - type: DISCARD_UNCHANGED
+              master_item:
+                key: device.temp.read[{#SENSOR.ID}]
+          trigger_prototypes:
+            - uuid: 5558cf11a8e440f3b04d94bcd43cc954
+              expression: last(/SMSEagle by HTTP/device.temp.temperature[{#SENSOR.ID}])>{$SMSEAGLE.TEMP.HIGH} and last(/SMSEagle by HTTP/device.temp.enabled[{#SENSOR.ID}])=1 and last(/SMSEagle by HTTP/device.temp.status[{#SENSOR.ID}])=1 and nodata(/SMSEagle by HTTP/device.temp.sample_time[{#SENSOR.ID}],{$SMSEAGLE.SENSOR.NODATA.TIMEOUT})=0 and nodata(/SMSEagle by HTTP/device.temp.temperature[{#SENSOR.ID}],{$SMSEAGLE.SENSOR.NODATA.TIMEOUT})=0
+              name: 'SMSEagle: Temperature sensor #{#SENSOR.ID}: Temperature too high'
+              description: |
+                The temperature exceeds {$SMSEAGLE.TEMP.HIGH} degrees Celsius while this sensor is enabled, active and has recent valid temperature and advancing sample timestamps. Disabled, disconnected and stale sensors are excluded; status or stopped-reading warnings cover those conditions. No recovery hysteresis is configured.
+              opdata: '{ITEM.LASTVALUE}'
+              priority: AVERAGE
+              manual_close: 'YES'
+              tags:
+                - tag: SMSEagle
+                  value: Sensors
+                - tag: Sensor
+                  value: '{#SENSOR.ID}'
+                - tag: scope
+                  value: performance
+            - uuid: 455fb4f3a33e493987167384560fbe4a
+              expression: last(/SMSEagle by HTTP/device.temp.enabled[{#SENSOR.ID}])=2 or nodata(/SMSEagle by HTTP/device.temp.enabled[{#SENSOR.ID}],{$SMSEAGLE.SENSOR.NODATA.TIMEOUT})=1 or (last(/SMSEagle by HTTP/device.temp.enabled[{#SENSOR.ID}])=1 and last(/SMSEagle by HTTP/device.temp.status[{#SENSOR.ID}])<>1)
+              name: 'SMSEagle: Temperature sensor #{#SENSOR.ID}: Sensor status unavailable'
+              description: The enabled flag is unknown/missing, or an enabled sensor is disconnected or has unknown status. A deliberately disabled sensor is valid if its status can still be collected. Status polling is every five minutes; unchanged states are stored every 15 minutes.
+              opdata: Check sensor enable state, connectivity and API reachability.
+              priority: WARNING
+              manual_close: 'YES'
+              tags:
+                - tag: SMSEagle
+                  value: Sensors
+                - tag: Sensor
+                  value: '{#SENSOR.ID}'
+                - tag: scope
+                  value: availability
+            - uuid: 75e7c673b75748dda4fcb7beeca71747
+              expression: last(/SMSEagle by HTTP/device.temp.enabled[{#SENSOR.ID}])=1 and last(/SMSEagle by HTTP/device.temp.status[{#SENSOR.ID}])=1 and (nodata(/SMSEagle by HTTP/device.temp.sample_time[{#SENSOR.ID}],{$SMSEAGLE.SENSOR.NODATA.TIMEOUT})=1 or nodata(/SMSEagle by HTTP/device.temp.temperature[{#SENSOR.ID}],{$SMSEAGLE.SENSOR.NODATA.TIMEOUT})=1)
+              name: 'SMSEagle: Temperature sensor #{#SENSOR.ID}: Sensor readings stopped'
+              description: An enabled, active sensor has no advancing sample timestamp or no valid temperature for {$SMSEAGLE.SENSOR.NODATA.TIMEOUT}. Repeatedly fetching the same old reading does not count as a new sample. Increase the timeout if the gateway is intentionally configured to sample less often; keep it above 15 minutes.
+              opdata: No advancing sample or valid temperature within {$SMSEAGLE.SENSOR.NODATA.TIMEOUT}.
+              priority: WARNING
+              manual_close: 'YES'
+              tags:
+                - tag: SMSEagle
+                  value: Sensors
+                - tag: Sensor
+                  value: '{#SENSOR.ID}'
+                - tag: scope
+                  value: availability
+      macros:
+        - macro: '{$HOST.API.SMSEAGLE}'
+          value: 192.0.2.1
+          description: 'Gateway hostname or IP address, optionally followed by a port.'
+        - macro: '{$SCHEMA.API.SMSEAGLE}'
+          value: https
+          description: 'API URL scheme. Use https when available. Use http only on a trusted network.'
+        - macro: '{$SMSE.MIN.SIGNAL.STRENGTH}'
+          value: '50'
+          description: 'Minimum acceptable modem signal strength in percent (0 to 100).'
+        - macro: '{$SMSEAGLE.ERROR.THRESHOLD}'
+          value: '5'
+          description: 'Minimum increase in the gateway error count that raises a warning.'
+        - macro: '{$SMSEAGLE.NODATA.TIMEOUT}'
+          value: 75m
+          description: 'Time without data before alerting. Set above the 1h heartbeat for unchanged values.'
+        - macro: '{$SMSEAGLE.TEMP.HIGH}'
+          value: '60'
+          description: 'High temperature threshold in degrees Celsius.'
+        - macro: '{$TOKEN.API.SMSEAGLE}'
+          type: SECRET_TEXT
+          description: 'Monitoring API token. Set a secret value on the host.'
+        - macro: '{$SMSEAGLE.DEVICE.NODATA.TIMEOUT}'
+          value: 25h
+          description: 'Time without support status data before alerting. Set above the 12h polling interval.'
+        - macro: '{$SMSEAGLE.SENSOR.NODATA.TIMEOUT}'
+          value: 20m
+          description: 'Time without sensor updates before alerting. Set above both the 15m heartbeat and the gateway sampling interval.'
+        - macro: '{$SMSEAGLE.OUTBOX.AGE.MIN}'
+          value: 5m
+          description: 'Minimum age of queued messages before alerting. Use a duration from 1m to 365d, for example 5m, 65m or 1h.'
+        - macro: '{$SMSEAGLE.UTC.OFFSET}'
+          value: local
+          description: 'A poller is the process on the Zabbix server or proxy that queries the gateway. Use local if both share a time zone. Prague (Czechia) and Warsaw (Poland) use +01:00 in winter and +02:00 in summer. Adjust fixed offsets (±HH:MM) manually.'
+        - macro: '{$SMSEAGLE.MODEM.ERROR.THRESHOLD}'
+          value: '1'
+          description: 'Minimum increase in the error count on one modem that raises a warning.'
+        - macro: '{$SMSEAGLE.MESSAGES.NODATA}'
+          value: 5m
+          description: 'Time without outbox age, modem counts, recent error counts or carrier check results before alerting. Set above 1m.'
+        - macro: '{$SMSEAGLE.CARRIER.SENDER}'
+          description: 'Optional exact sender ID or number. Leave empty to match text from any sender on the selected modem.'
+        - macro: '{$SMSEAGLE.CARRIER.ENABLED}'
+          value: '0'
+          description: 'Set to 1 to add carrier SMS alerts to standard monitoring. At 0, this check does not read SMS. Credit and delivery have independent switches. You can set this per modem. SMS read permission lets the API key holder read message contents.'
+        - macro: '{$SMSEAGLE.CARRIER.PROBLEM.REGEX}'
+          value: '\b((low|insufficient|not enough|out of) (prepaid )?(credit|balance|funds)|no (credit|funds) left|(credit|balance|funds) (is |are |has been |have been )?(running low|too low|low|exhausted|depleted|insufficient)|(reached|exceeded) (your |the )?((daily|monthly|spending|credit|service|sms) ){0,2}limit|limit (has been |is )?(reached|exceeded))\b'
+          description: 'Match a complete carrier warning such as low credit or limit exceeded. Use a case-insensitive JavaScript regular expression.'
+        - macro: '{$SMSEAGLE.CARRIER.EXCLUDE.REGEX}'
+          value: '\b(top[ -]?up (was |is |has been )?(successful|confirmed|completed)|topped up|credit (was |has been )?(added|restored)|low (credit|balance) alerts? (enabled|activated))\b'
+          description: 'Ignore matching confirmations. Leave empty to disable the exclusion filter.'
+        - macro: '{$SMSEAGLE.MODEMS.EXPECTED}'
+          description: Minimum number of installed modems. Include disabled slots reported by the gateway.
+          value: '1'
+        - macro: '{$SMSEAGLE.MODEMS.MIN.READY}'
+          description: Minimum number of ready modems. Increase this to protect required redundancy.
+          value: '1'
+        - macro: '{$SMSEAGLE.CREDIT.SENDER}'
+          description: Optional exact sender of balance replies. Leave empty when the operator uses changing numbers. Use a precise balance pattern. Supports modem number contexts.
+        - macro: '{$SMSEAGLE.CREDIT.BALANCE.REGEX}'
+          description: Case-insensitive JavaScript pattern. Group 1 must capture the amount without grouping separators. Use a dot or comma as the decimal separator. Supports modem number contexts.
+          value: \b(?:balance|remaining credit|credit balance)\s*(?:is|:|=)?\s*([0-9]+(?:[.,][0-9]+)?)(?![0-9]|[.,][0-9]|\s+[0-9]{3}\b)
+        - macro: '{$SMSEAGLE.CREDIT.EXPIRY.REGEX}'
+          description: Group 1 captures the expiration date. Clear this value for operators that return only a balance. Supports modem number contexts.
+          value: '\b(?:valid (?:until|through)|expires(?: on)?)\s*:?\s*([0-9]{1,4}[-./][0-9]{1,2}[-./][0-9]{1,4})\b'
+        - macro: '{$SMSEAGLE.CREDIT.DATE.ORDER}'
+          description: 'Expiration date order: DMY, MDY or YMD. Use a four-digit year. Supports modem number contexts.'
+          value: DMY
+        - macro: '{$SMSEAGLE.CREDIT.MIN}'
+          description: Warn below this amount in the units reported by the operator. Set 0 to suppress the low balance alert. Supports modem number contexts.
+          value: '50'
+        - macro: '{$SMSEAGLE.CREDIT.DAYS.MIN}'
+          description: Warn when fewer calendar days remain. Use 0 to disable this warning. Supports modem number contexts.
+          value: '30'
+        - macro: '{$SMSEAGLE.CREDIT.MAX.AGE}'
+          description: Maximum reply age (1h to 7d). Set longer than the gateway schedule. Determines the inbox search window and initial grace period. Supports modem number contexts.
+          value: 48h
+        - macro: '{$SMSEAGLE.CREDIT.ENABLED}'
+          description: Set to 1 to add SIM credit monitoring. Inbox read permission allows the key holder to read SMS contents. Use only for prepaid SIMs with gateway-scheduled USSD replies. Supports modem number contexts.
+          value: '0'
+        - macro: '{$SMSEAGLE.ERROR.WINDOW}'
+          description: Rolling time window for messages in the error folder, from 1m to 1d. Supports modem number contexts.
+          value: 15m
+        - macro: '{$SMSEAGLE.ERROR.WINDOW.MAX}'
+          description: Warn at this many recent errors on one modem. Set 0 to disable the rolling warning. Supports modem number contexts.
+          value: '3'
+        - macro: '{$SMSEAGLE.USAGE.ENABLED}'
+          description: Set to 1 to add SMS usage monitoring. Requires Get SMS used count. Supports modem number contexts.
+          value: '0'
+        - macro: '{$SMSEAGLE.CALLS.AGE}'
+          description: Warn about calls still queued this long after their due time. Range 1m to 7d.
+          value: 5m
+        - macro: '{$SMSEAGLE.CALLS.ENABLED}'
+          description: Set to 1 to add voice call queue monitoring. Requires Get calls list, which exposes call details including numbers and TTS text.
+          value: '0'
+        - macro: '{$SMSEAGLE.DELIVERY.WINDOW}'
+          description: Look back this far for sent messages and errors. Range 1m to 1d. Must exceed the report timeout. Supports modem number contexts.
+          value: 2h
+        - macro: '{$SMSEAGLE.DELIVERY.WAIT}'
+          description: Minimum age of a pending delivery report before warning. Use a duration shorter than the delivery window. Supports modem number contexts.
+          value: 15m
+        - macro: '{$SMSEAGLE.DELIVERY.ENABLED}'
+          description: Set to 1 to add SMS delivery monitoring. The Read SMS/MMS messages permission gives the key holder access to message contents. Supports modem number contexts.
+          value: '0'
+      dashboards:
+        - uuid: c60af07d505440f28943344a1e2acd18
+          name: SMSEagle overview
+          auto_start: 'NO'
+          pages:
+            - name: Gateway
+              widgets:
+                - type: item
+                  name: Ready modems
+                  x: '0'
+                  y: '0'
+                  width: '12'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: SMSEagle by HTTP
+                        key: modem.ready.count
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: value_size
+                      value: '31'
+                    - type: INTEGER
+                      name: units_size
+                      value: '23'
+                    - type: INTEGER
+                      name: units_show
+                      value: '0'
+                - type: item
+                  name: Enabled modems
+                  x: '12'
+                  y: '0'
+                  width: '12'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: SMSEagle by HTTP
+                        key: modem.enabled.count
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: value_size
+                      value: '31'
+                    - type: INTEGER
+                      name: units_size
+                      value: '23'
+                    - type: INTEGER
+                      name: units_show
+                      value: '0'
+                - type: item
+                  name: Installed modems
+                  x: '24'
+                  y: '0'
+                  width: '12'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: SMSEagle by HTTP
+                        key: modem.count
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: value_size
+                      value: '31'
+                    - type: INTEGER
+                      name: units_size
+                      value: '23'
+                    - type: INTEGER
+                      name: units_show
+                      value: '0'
+                - type: item
+                  name: Modems ready (%)
+                  x: '36'
+                  y: '0'
+                  width: '12'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: SMSEagle by HTTP
+                        key: modem.ready.percent
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: value_size
+                      value: '31'
+                    - type: INTEGER
+                      name: units_size
+                      value: '23'
+                    - type: INTEGER
+                      name: units_show
+                      value: '1'
+                - type: item
+                  name: SMS in outbox
+                  x: '48'
+                  y: '0'
+                  width: '12'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: SMSEagle by HTTP
+                        key: messages.outbox
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: value_size
+                      value: '31'
+                    - type: INTEGER
+                      name: units_size
+                      value: '23'
+                    - type: INTEGER
+                      name: units_show
+                      value: '0'
+                - type: item
+                  name: Overdue SMS
+                  x: '60'
+                  y: '0'
+                  width: '12'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: SMSEagle by HTTP
+                        key: messages.outbox.overdue
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: value_size
+                      value: '31'
+                    - type: INTEGER
+                      name: units_size
+                      value: '23'
+                    - type: INTEGER
+                      name: units_show
+                      value: '0'
+                - type: svggraph
+                  name: Modem readiness
+                  x: '0'
+                  y: '3'
+                  width: '36'
+                  height: '5'
+                  fields:
+                    - type: INTEGER
+                      name: ds.0.dataset_type
+                      value: '0'
+                    - type: STRING
+                      name: ds.0.color.0
+                      value: 397DC4
+                    - type: ITEM
+                      name: ds.0.itemids.0
+                      value:
+                        host: SMSEagle by HTTP
+                        key: modem.enabled.count
+                    - type: STRING
+                      name: ds.0.color.1
+                      value: 12A888
+                    - type: ITEM
+                      name: ds.0.itemids.1
+                      value:
+                        host: SMSEagle by HTTP
+                        key: modem.ready.count
+                - type: svggraph
+                  name: SMS queue
+                  x: '36'
+                  y: '3'
+                  width: '36'
+                  height: '5'
+                  fields:
+                    - type: INTEGER
+                      name: ds.0.dataset_type
+                      value: '0'
+                    - type: STRING
+                      name: ds.0.color.0
+                      value: 397DC4
+                    - type: ITEM
+                      name: ds.0.itemids.0
+                      value:
+                        host: SMSEagle by HTTP
+                        key: messages.outbox
+                    - type: STRING
+                      name: ds.0.color.1
+                      value: E66049
+                    - type: ITEM
+                      name: ds.0.itemids.1
+                      value:
+                        host: SMSEagle by HTTP
+                        key: messages.outbox.overdue
+                - type: svggraph
+                  name: Signal strength by modem
+                  x: '0'
+                  y: '8'
+                  width: '36'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'SMSEagle: Modem #*: Signal strength'
+                    - type: STRING
+                      name: ds.0.color
+                      value: 197BC0
+                - type: svggraph
+                  name: Recent errors by modem
+                  x: '36'
+                  y: '8'
+                  width: '36'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'SMSEagle: Modem #*: Recent message errors'
+                    - type: STRING
+                      name: ds.0.color
+                      value: DC6B31
+                - type: problems
+                  name: Gateway problems
+                  x: '0'
+                  y: '13'
+                  width: '72'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: reference
+                      value: SMSEG
+                    - type: INTEGER
+                      name: show_opdata
+                      value: '1'
+            - name: Optional SIM checks
+              widgets:
+                - type: svggraph
+                  name: SIM credit balance
+                  x: '0'
+                  y: '0'
+                  width: '36'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'SMSEagle: Modem #*: SIM credit balance'
+                    - type: STRING
+                      name: ds.0.color
+                      value: 147A87
+                - type: svggraph
+                  name: Days until expiration
+                  x: '36'
+                  y: '0'
+                  width: '36'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'SMSEagle: Modem #*: SIM credit days remaining'
+                    - type: STRING
+                      name: ds.0.color
+                      value: 2C60AB
+                - type: svggraph
+                  name: SMS used today
+                  x: '0'
+                  y: '5'
+                  width: '36'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'SMSEagle: Modem #*: SMS used today'
+                    - type: STRING
+                      name: ds.0.color
+                      value: 1777B0
+                - type: svggraph
+                  name: SMS used this month
+                  x: '36'
+                  y: '5'
+                  width: '36'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'SMSEagle: Modem #*: SMS used this month'
+                    - type: STRING
+                      name: ds.0.color
+                      value: '158679'
+                - type: svggraph
+                  name: Failed deliveries
+                  x: '0'
+                  y: '10'
+                  width: '36'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'SMSEagle: Modem #*: Failed SMS deliveries'
+                    - type: STRING
+                      name: ds.0.color
+                      value: D04444
+                - type: svggraph
+                  name: Overdue delivery reports
+                  x: '36'
+                  y: '10'
+                  width: '36'
+                  height: '5'
+                  fields:
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'SMSEagle: Modem #*: Overdue SMS delivery reports'
+                    - type: STRING
+                      name: ds.0.color
+                      value: C16B21
+      valuemaps:
+        - uuid: bb606c6dabfd4bcb8c2b754ab2a288a9
+          name: 'SMSEagle carrier check'
+          mappings:
+            - value: '0'
+              newvalue: Disabled
+            - value: '1'
+              newvalue: 'No recent match'
+            - value: '2'
+              newvalue: Not enabled
+            - value: '3'
+              newvalue: 'Warning detected'
+        - uuid: 1032031816014ae68a9a98e43f246039
+          name: 'SMSEagle service status'
+          mappings:
+            - value: '2'
+              newvalue: Unknown
+            - value: '0'
+              newvalue: Disabled
+            - value: '1'
+              newvalue: Enabled
+        - uuid: 6d4b60a2fe844125a79e1fd5d6530e87
+          name: 'SMSEagle signal strength'
+          mappings:
+            - value: '101'
+              newvalue: Unavailable
+        - uuid: 9c40b680872c49bf838187b102da1e48
+          name: 'SMSEagle SIM network registration'
+          mappings:
+            - value: '0'
+              newvalue: 'Not Registered'
+            - value: '1'
+              newvalue: 'Registered Home'
+            - value: '2'
+              newvalue: Searching
+            - value: '3'
+              newvalue: 'Registration Denied'
+            - value: '4'
+              newvalue: Unknown
+            - value: '5'
+              newvalue: 'Registered Roaming'
+            - value: '6'
+              newvalue: 'Registered Emergency'
+        - uuid: f916558195fe451fa38614cd9159d1b0
+          name: 'SMSEagle SIM status'
+          mappings:
+            - value: '0'
+              newvalue: 'Not Inserted'
+            - value: '1'
+              newvalue: Operational
+            - value: '2'
+              newvalue: 'PIN Required'
+            - value: '3'
+              newvalue: 'PUK Required'
+            - value: '4'
+              newvalue: Error
+            - value: '5'
+              newvalue: 'Modem Not Found'
+        - uuid: 4d36c18f14af41e3bf07d4e9d1a0b7c2
+          name: 'SMSEagle HA status'
+          mappings:
+          - value: '0'
+            newvalue: Disabled
+          - value: '1'
+            newvalue: Master
+          - value: '2'
+            newvalue: Backup
+          - value: '3'
+            newvalue: Fault
+          - value: '4'
+            newvalue: Unknown
+        - uuid: af6d6b52536e4e0cb0ac0e78382d1e63
+          name: 'SMSEagle firmware update'
+          mappings:
+          - value: '0'
+            newvalue: Up to date
+          - value: '1'
+            newvalue: Update available
+          - value: '2'
+            newvalue: Unknown
+        - uuid: 772d278e58394ecc948bc93f911300a4
+          name: 'SMSEagle support status'
+          mappings:
+          - value: '0'
+            newvalue: Inactive
+          - value: '1'
+            newvalue: Active
+          - value: '2'
+            newvalue: Unknown
+        - uuid: e33b4c0d0c5a41c8b463e1d2696c4450
+          name: SMSEagle sensor status
+          mappings:
+          - value: '0'
+            newvalue: Disconnected
+          - value: '1'
+            newvalue: Active
+          - value: '2'
+            newvalue: Unknown
+        - uuid: 6ed9a7df72564f0baa05a44c470a73b7
+          name: SMSEagle optional check
+          mappings:
+            - value: '0'
+              newvalue: Disabled
+            - value: '1'
+              newvalue: OK
+            - value: '2'
+              newvalue: Not enabled
+        - uuid: f80c81f21a0841e49ace11ba32140ee1
+          name: SMSEagle credit check
+          mappings:
+            - value: '0'
+              newvalue: Disabled
+            - value: '1'
+              newvalue: OK
+            - value: '2'
+              newvalue: Not enabled
+            - value: '3'
+              newvalue: Waiting for matching reply
+            - value: '4'
+              newvalue: Stale reply
+            - value: '5'
+              newvalue: Check expiration format
+        - uuid: e26f19393de3498eb32d8ea252930fba
+          name: SMSEagle credit expiration availability
+          mappings:
+            - value: '0'
+              newvalue: Unavailable
+            - value: '1'
+              newvalue: Available
+        - uuid: f3288a6e3d504eda91ceb0fed8b7ef40
+          name: SMSEagle SMPP component
+          mappings:
+            - value: '0'
+              newvalue: Inactive
+            - value: '1'
+              newvalue: Active
+            - value: '2'
+              newvalue: Unknown
+  triggers:
+    - uuid: 4e0d8de94e264e7b80ed37fc2ef26b1c
+      expression: last(/SMSEagle by HTTP/service.errors)>0 or nodata(/SMSEagle by HTTP/service.errors,{$SMSEAGLE.NODATA.TIMEOUT})=1
+      name: 'SMSEagle: Service status queries failed'
+      description: |
+        At least one of the six service enabled flags could not be read. Check Get service statuses for the individual error and API permissions. A deliberately disabled service is valid and does not count as a query failure. Recovers when service.errors returns to 0.
+        Missing status-query results for {$SMSEAGLE.NODATA.TIMEOUT} also raises this alarm, including a timeout of the whole collection script.
+      opdata: 'Failed queries: {ITEM.LASTVALUE}'
+      priority: WARNING
+      manual_close: 'YES'
+      tags:
+        - tag: SMSEagle
+          value: Services
+        - tag: scope
+          value: availability
+    - uuid: 8456f0901c7542e6a3631696ef5e16f9
+      expression: 'nodata(/SMSEagle by HTTP/messages.delivered,{$SMSEAGLE.NODATA.TIMEOUT})=1'
+      name: 'SMSEagle: No data from messages API'
+      description: |
+        No stored delivered-message count has arrived for {$SMSEAGLE.NODATA.TIMEOUT}. Check gateway reachability, API access and the Get message counts master item. Unchanged values are stored at least hourly, so keep the timeout above one hour. This alarm detects missing monitoring data, not a lack of outgoing messages.
+      priority: HIGH
+      manual_close: 'YES'
+      tags:
+        - tag: SMSEagle
+          value: Messages
+        - tag: scope
+          value: availability
+    - uuid: 60c1082813e041c989effbe0269e7022
+      expression: 'nodata(/SMSEagle by HTTP/modem.count,{$SMSEAGLE.NODATA.TIMEOUT})=1'
+      name: 'SMSEagle: No data from modem API'
+      description: |
+        No stored modem count has arrived for {$SMSEAGLE.NODATA.TIMEOUT}. Check gateway reachability, API access and Get modem information. Unchanged counts are stored at least hourly, so keep the timeout above one hour. This does not count how many modems are registered.
+      priority: HIGH
+      manual_close: 'YES'
+      tags:
+        - tag: SMSEagle
+          value: Modems
+        - tag: scope
+          value: availability
+    - uuid: b1a4033354a74b96a389bcdd204abcd3
+      expression: 'last(/SMSEagle by HTTP/messages.outbox.overdue)>0'
+      name: 'SMSEagle: Messages waiting in outbox for at least {$SMSEAGLE.OUTBOX.AGE.MIN}'
+      description: |
+        Check scheduled messages, gateway time, retry history, SIM credit and operator limits. A healthy modem can still have messages rejected by the operator. Clears when no visible messages match the age filter.
+      opdata: 'Messages past cutoff: {ITEM.LASTVALUE}'
+      priority: WARNING
+      tags:
+        - tag: SMSEagle
+          value: Messages
+        - tag: scope
+          value: performance
+    - uuid: 9c80f08e02b54c64937300f37c729e6c
+      expression: 'nodata(/SMSEagle by HTTP/messages.outbox.overdue,{$SMSEAGLE.MESSAGES.NODATA})=1'
+      name: 'SMSEagle: Outbox age check unavailable'
+      description: |
+        No valid filtered outbox count was received. Check API permissions, the age and UTC offset macros and connectivity to the gateway.
+      priority: WARNING
+      tags:
+        - tag: SMSEagle
+          value: Messages
+        - tag: scope
+          value: availability
+    - uuid: 8e67948b325e406881b3294894f79bbf
+      expression: 'count(/SMSEagle by HTTP/messages.error,#2)=2 and change(/SMSEagle by HTTP/messages.error)>={$SMSEAGLE.ERROR.THRESHOLD}'
+      name: 'SMSEagle: Message errors increasing'
+      description: |-
+        The error-folder message count increased by at least {$SMSEAGLE.ERROR.THRESHOLD} between the latest two collected values. Inspect failed messages and modem logs. Cleanup can reduce this count, and an old nonzero count alone does not satisfy the expression.
+        Comparison starts after two successful polls. An unchanged count clears the increase condition on the next poll.
+      opdata: '{ITEM.LASTVALUE}'
+      priority: WARNING
+      manual_close: 'YES'
+      tags:
+        - tag: SMSEagle
+          value: Messages
+        - tag: scope
+          value: availability
+    - uuid: 07515c5c71054ef49bfd9a91e04b6958
+      expression: 'last(/SMSEagle by HTTP/device.firmware.update_available)=1'
+      name: 'SMSEagle: Firmware update available'
+      description: |
+        The gateway reports update_available = 1. Review the installed version and vendor release information before planning an update. The template does not perform the update. Recovers when the flag returns to 0.
+      opdata: 'Update flag: {ITEM.LASTVALUE1}'
+      priority: INFO
+      manual_close: 'YES'
+      tags:
+        - tag: SMSEagle
+          value: Firmware
+        - tag: scope
+          value: notice
+    - uuid: 5e8587b9a18441a887f4cb7bde729960
+      expression: 'last(/SMSEagle by HTTP/device.support.active)=0'
+      name: 'SMSEagle: Support package inactive'
+      description: |
+        The support-active flag is 0. Check the vendor support package and the raw support response; a missing/null/invalid active field is Unknown (2) and raises a separate warning. This does not mean the SIM or SMS sending has stopped. Recovers when the active flag becomes 1.
+        To renew or extend your SMSEagle support package, contact initMAX, an SMSEagle partner: https://www.initmax.com
+      opdata: 'Support: {ITEM.LASTVALUE1}'
+      priority: HIGH
+      manual_close: 'YES'
+      tags:
+        - tag: SMSEagle
+          value: Support
+        - tag: scope
+          value: availability
+    - uuid: 6ae9565bf89040f99252ed40aab1ecf5
+      expression: 'last(/SMSEagle by HTTP/device.ha.status)=3'
+      name: 'SMSEagle: HA failover in fault state'
+      description: |
+        The gateway HA role is Fault (3). Inspect the gateway failover configuration and HA peer. Disabled (0), Master (1) and Backup (2) do not satisfy this alarm.
+      opdata: '{ITEM.LASTVALUE}'
+      priority: HIGH
+      manual_close: 'YES'
+      tags:
+        - tag: SMSEagle
+          value: HA
+        - tag: scope
+          value: availability
+    - uuid: fa1cdb230d34473482db41cbf9537c34
+      expression: last(/SMSEagle by HTTP/device.firmware.update_available)=2 or nodata(/SMSEagle by HTTP/device.firmware.update_available,{$SMSEAGLE.NODATA.TIMEOUT})=1
+      name: 'SMSEagle: Firmware update status unknown'
+      description: The update-availability flag is unknown, or no monitoring value arrived within {$SMSEAGLE.NODATA.TIMEOUT}. The gateway needs Internet access for the vendor update check. Unknown does not mean Up to date. Check the raw version response and API reachability.
+      opdata: '{ITEM.LASTVALUE}'
+      priority: WARNING
+      manual_close: 'YES'
+      tags:
+        - tag: SMSEagle
+          value: Firmware
+        - tag: scope
+          value: availability
+    - uuid: b6005319fa034f0bb24c7bbcdadeb251
+      expression: last(/SMSEagle by HTTP/device.support.active)=2 or nodata(/SMSEagle by HTTP/device.support.active,{$SMSEAGLE.DEVICE.NODATA.TIMEOUT})=1
+      name: 'SMSEagle: Support status unknown'
+      description: The support flag is unknown, or no monitoring value arrived within {$SMSEAGLE.DEVICE.NODATA.TIMEOUT}. The gateway needs Internet access for this check. Unknown does not mean support expired; check the raw support response and API reachability.
+      opdata: '{ITEM.LASTVALUE}'
+      priority: WARNING
+      manual_close: 'YES'
+      tags:
+        - tag: SMSEagle
+          value: Support
+        - tag: scope
+          value: availability
+    - uuid: e73e32a79eae40edb05f8e3a13052ceb
+      expression: last(/SMSEagle by HTTP/device.ha.status)=4 or nodata(/SMSEagle by HTTP/device.ha.status,{$SMSEAGLE.NODATA.TIMEOUT})=1
+      name: 'SMSEagle: HA status unknown'
+      description: The HA role is missing/unrecognized, or monitoring data stopped for {$SMSEAGLE.NODATA.TIMEOUT}. Unknown is distinct from Disabled and Fault. Check the raw HA response and API reachability.
+      opdata: '{ITEM.LASTVALUE}'
+      priority: WARNING
+      manual_close: 'YES'
+      tags:
+        - tag: SMSEagle
+          value: HA
+        - tag: scope
+          value: availability
+    - uuid: f7f301cad10e4767bd06890505fe8c10
+      name: 'SMSEagle: No ready modem'
+      expression: last(/SMSEagle by HTTP/modem.ready.count)=0
+      description: No modem is enabled, operational and registered. Check gateway inventory, modem configuration, SIM state and network coverage.
+      priority: HIGH
+      tags:
+        - tag: SMSEagle
+          value: Modems
+        - tag: scope
+          value: availability
+    - uuid: 243b412613b74987a019f258f622ea9e
+      name: 'SMSEagle: Reduced modem capacity'
+      expression: last(/SMSEagle by HTTP/modem.ready.count)>0 and (last(/SMSEagle by HTTP/modem.ready.count)<last(/SMSEagle by HTTP/modem.enabled.count) or last(/SMSEagle by HTTP/modem.ready.count)<{$SMSEAGLE.MODEMS.MIN.READY} or last(/SMSEagle by HTTP/modem.count)<{$SMSEAGLE.MODEMS.EXPECTED})
+      description: At least one modem is ready, but an enabled modem is unavailable or the configured minimum inventory or ready count is no longer met.
+      priority: WARNING
+      tags:
+        - tag: SMSEagle
+          value: Modems
+        - tag: scope
+          value: capacity
+    - uuid: 3d505bed549b4c259fb2fcf1481dd1a4
+      name: 'SMSEagle: SMPP core service unavailable'
+      expression: last(/SMSEagle by HTTP/service.smpp.enabled)=1 and last(/SMSEagle by HTTP/service.smpp.core_service)<>1
+      description: SMPP is enabled and its core service is inactive or unknown. Inspect the gateway SMPP service configuration and logs.
+      priority: WARNING
+      tags:
+        - tag: SMSEagle
+          value: Services
+        - tag: Service
+          value: SMPP
+        - tag: scope
+          value: availability
+    - uuid: 803a573fd342459facc1bcf2ace319a8
+      name: 'SMSEagle: SMPP SQL service unavailable'
+      expression: last(/SMSEagle by HTTP/service.smpp.enabled)=1 and last(/SMSEagle by HTTP/service.smpp.sql_service)<>1
+      description: SMPP is enabled and its SQL service is inactive or unknown. Inspect the gateway SMPP service configuration and logs.
+      priority: WARNING
+      tags:
+        - tag: SMSEagle
+          value: Services
+        - tag: Service
+          value: SMPP
+        - tag: scope
+          value: availability
+    - uuid: 1630019a5e5946bd99ae52f12ce46bea
+      name: 'SMSEagle: SMPP SMS service unavailable'
+      expression: last(/SMSEagle by HTTP/service.smpp.enabled)=1 and last(/SMSEagle by HTTP/service.smpp.sms_service)<>1
+      description: SMPP is enabled and its SMS service is inactive or unknown. Inspect the gateway SMPP service configuration and logs.
+      priority: WARNING
+      tags:
+        - tag: SMSEagle
+          value: Services
+        - tag: Service
+          value: SMPP
+        - tag: scope
+          value: availability
+    - uuid: 924c272738214ad580fc713a31cd6a98
+      name: 'SMSEagle: SMPP connection unavailable'
+      expression: last(/SMSEagle by HTTP/service.smpp.enabled)=1 and last(/SMSEagle by HTTP/service.smpp.smpp_connection)<>1
+      description: SMPP is enabled and its connection is inactive or unknown. Inspect the gateway SMPP service configuration and logs.
+      priority: WARNING
+      tags:
+        - tag: SMSEagle
+          value: Services
+        - tag: Service
+          value: SMPP
+        - tag: scope
+          value: availability
+    - uuid: 1cf3bbdb64fa4b66a08bceb019d1d64c
+      name: 'SMSEagle: Voice call queue collection unavailable'
+      expression: nodata(/SMSEagle by HTTP/calls.queue.state,5m)=1
+      description: No recent check status. Check the API connection, credentials, macro values and response format. Disabled and forbidden checks return a numeric status.
+      priority: WARNING
+      tags:
+        - tag: SMSEagle
+          value: Calls
+        - tag: scope
+          value: availability
+    - uuid: a9fb55ecc83547dea002c6345be2a4df
+      name: 'SMSEagle: Calls overdue in queue'
+      expression: last(/SMSEagle by HTTP/calls.queue.state)=1 and last(/SMSEagle by HTTP/calls.queue.overdue)>0
+      description: Review queued voice and TTS calls, modem availability and operator restrictions. Future calls do not count as overdue.
+      priority: WARNING
+      tags:
+        - tag: SMSEagle
+          value: Calls
+        - tag: scope
+          value: performance

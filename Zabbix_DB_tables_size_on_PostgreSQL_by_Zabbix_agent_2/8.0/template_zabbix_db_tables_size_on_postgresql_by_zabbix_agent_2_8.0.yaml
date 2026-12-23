@@ -1,0 +1,1533 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+    - uuid: 612cd71d525444e8a35d3ec35f6272ee
+      name: Templates/initMAX
+  templates:
+    - uuid: 7edb64e2df4e402c8554dd1297440375
+      template: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+      name: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+      description: |
+        Monitors the size of the tables of a Zabbix database on PostgreSQL, TimescaleDB hypertables included, through the custom query zbxdb_tables.sql of the Zabbix agent 2 PostgreSQL plugin.
+
+        Every table larger than {$TABLES.SIZE} MB is discovered on its own; all smaller tables are summed into a virtual table "other", so the parts add up to the total. Hypertables also report the size and number of their compressed and uncompressed chunks, the size they would take without compression and their compression ratio.
+
+        The dashboard shows the total size and its change over 24 hours, the share and the daily growth of every table, the size on disk of every hypertable next to its size without compression and its compression ratio, and the compression state of the hypertables.
+
+        More of our templates can be found on
+        https://git.initmax.cz/initMAX-Public/zabbix-templates
+
+        Developed by initMAX s.r.o.
+        https://www.initmax.com
+      vendor:
+        name: initMAX s.r.o.
+        version: 8.0-5
+      groups:
+        - name: Templates/initMAX
+      items:
+        - uuid: 05bbbc5138474b38a7b38d3da95e3873
+          name: 'Get table sizes'
+          key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+          delay: 15m
+          history: '0'
+          value_type: TEXT
+          description: 'Size of every table in the public schema, as a JSON array returned by the custom query zbxdb_tables.sql.'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 9d586d9364414b93a0ae08b124426b80
+          name: 'Compression ratio'
+          type: DEPENDENT
+          key: tables.compression.ratio
+          value_type: FLOAT
+          description: 'Total size of tables without compression divided by the total size of tables; 1 while no chunk is compressed.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var onDisk = 0;
+                  var raw = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      var size = parseInt(data[i].size_bytes, 10);
+                      if (isNaN(size)) {
+                          continue;
+                      }
+                      onDisk += size;
+                      if (data[i].is_hypertable !== 'true') {
+                          raw += size;
+                          continue;
+                      }
+                      var before = parseInt(data[i].before_compression_bytes, 10);
+                      if (isNaN(before)) {
+                          throw 'zbxdb_tables.sql on the agent is out of date: it returns no before_compression_bytes.';
+                      }
+                      raw += before + (parseInt(data[i].uncompressed_bytes, 10) || 0);
+                  }
+                  return onDisk > 0 ? (raw / onDisk).toFixed(2) : 0;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+          tags:
+            - tag: component
+              value: tables
+        - uuid: 7f3f92af23fa49268ae40f6e25d80ddc
+          name: 'Number of tables'
+          type: DEPENDENT
+          key: tables.count
+          description: 'Number of tables in the public schema.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - 'return JSON.parse(value).length;'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+          tags:
+            - tag: component
+              value: tables
+        - uuid: 13087922c13d4ea0bd9e7a373cea62e1
+          name: 'Number of monitored tables'
+          type: DEPENDENT
+          key: tables.count.monitored
+          description: 'Number of tables larger than {$TABLES.SIZE} MB, each discovered as a table of its own.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  return JSON.parse(value).filter(function (table) {
+                      return table.tablename !== 'other';
+                  }).length;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: tables.filtered
+          tags:
+            - tag: component
+              value: tables
+        - uuid: ea27f099b5e54a69b572300e49de3a0a
+          name: 'Get monitored tables'
+          type: DEPENDENT
+          key: tables.filtered
+          history: '0'
+          value_type: TEXT
+          description: 'Tables larger than {$TABLES.SIZE} MB, followed by the virtual table "other" that sums all smaller tables.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var thresholdBytes = {$TABLES.SIZE} * 1024 * 1024;
+
+                  // Tables above the threshold are kept; the rest is summed into "other".
+                  var filteredTables = [];
+                  var otherBytes = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      var size = parseInt(data[i].size_bytes, 10);
+                      if (isNaN(size)) {
+                          continue;
+                      }
+                      if (size > thresholdBytes) {
+                          filteredTables.push({
+                              tablename: data[i].tablename,
+                              is_hypertable: data[i].is_hypertable,
+                              size_bytes: data[i].size_bytes
+                          });
+                      }
+                      else {
+                          otherBytes += size;
+                      }
+                  }
+
+                  filteredTables.push({
+                      tablename: 'other',
+                      is_hypertable: 'false',
+                      size_bytes: '' + otherBytes
+                  });
+
+                  return JSON.stringify(filteredTables);
+          master_item:
+            key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: f2555d6f58b54f0fb9acf293ec0b4868
+          name: 'Hypertables: Number of compressed chunks'
+          type: DEPENDENT
+          key: tables.hypertables.chunks.compressed
+          description: 'Number of compressed chunks of all hypertables together.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var total = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      var count = parseInt(data[i].chunks_compressed, 10);
+                      if (!isNaN(count)) {
+                          total += count;
+                      }
+                  }
+                  return total;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+          tags:
+            - tag: component
+              value: hypertables
+        - uuid: 9e3d99e7b98f468e8ad353a0a305793b
+          name: 'Hypertables: Compression ratio of compressed chunks'
+          type: DEPENDENT
+          key: tables.hypertables.chunks.compressed.ratio
+          value_type: FLOAT
+          description: 'Size of the compressed chunks of all hypertables before compression divided by their size on disk; 0 while no chunk is compressed.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var before = 0;
+                  var after = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      if (data[i].is_hypertable !== 'true') {
+                          continue;
+                      }
+                      var bytes = parseInt(data[i].before_compression_bytes, 10);
+                      if (isNaN(bytes)) {
+                          throw 'zbxdb_tables.sql on the agent is out of date: it returns no before_compression_bytes.';
+                      }
+                      before += bytes;
+                      after += parseInt(data[i].compressed_bytes, 10) || 0;
+                  }
+                  return after > 0 ? (before / after).toFixed(2) : 0;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+          tags:
+            - tag: component
+              value: hypertables
+        - uuid: dec6bbf1c5a84f54808606b5064e4a2b
+          name: 'Hypertables: Number of uncompressed chunks'
+          type: DEPENDENT
+          key: tables.hypertables.chunks.uncompressed
+          description: 'Number of uncompressed chunks of all hypertables together. It stays level while compression keeps up and keeps rising when compression has stopped.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var total = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      var count = parseInt(data[i].chunks_uncompressed, 10);
+                      if (!isNaN(count)) {
+                          total += count;
+                      }
+                  }
+                  return total;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+          tags:
+            - tag: component
+              value: hypertables
+        - uuid: f480b31a197f4f949bbee7c9163aa145
+          name: 'Number of hypertables'
+          type: DEPENDENT
+          key: tables.hypertables.count
+          description: 'Number of TimescaleDB hypertables in the public schema; 0 on a database without TimescaleDB.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  return JSON.parse(value).filter(function (table) {
+                      return table.is_hypertable === 'true';
+                  }).length;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+          tags:
+            - tag: component
+              value: hypertables
+        - uuid: 32b5c36e66d1428983c0163671a98cd9
+          name: 'Hypertables: Size of compressed chunks'
+          type: DEPENDENT
+          key: tables.hypertables.size.compressed
+          units: B
+          description: 'Size on disk of the compressed chunks of all hypertables together.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var total = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      var size = parseInt(data[i].compressed_bytes, 10);
+                      if (!isNaN(size)) {
+                          total += size;
+                      }
+                  }
+                  return total;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+          tags:
+            - tag: component
+              value: hypertables
+        - uuid: 489f3bdd9b82465fbee5827bfdfe7433
+          name: 'Hypertables: Size of uncompressed chunks'
+          type: DEPENDENT
+          key: tables.hypertables.size.uncompressed
+          units: B
+          description: 'Size on disk of the uncompressed chunks of all hypertables together.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var total = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      var size = parseInt(data[i].uncompressed_bytes, 10);
+                      if (!isNaN(size)) {
+                          total += size;
+                      }
+                  }
+                  return total;
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+          master_item:
+            key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+          tags:
+            - tag: component
+              value: hypertables
+        - uuid: 94b60f5939a6421e9a8d62121932a320
+          name: 'Total size of tables'
+          type: DEPENDENT
+          key: tables.size.total
+          units: B
+          description: 'Size of all tables of the public schema together, indexes and TOAST included.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var total = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      var size = parseInt(data[i].size_bytes, 10);
+                      if (!isNaN(size)) {
+                          total += size;
+                      }
+                  }
+                  return total;
+          master_item:
+            key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+          tags:
+            - tag: component
+              value: tables
+          triggers:
+            - uuid: 067908111bc54608a2a662a28546286c
+              expression: 'nodata(/Zabbix DB tables size on PostgreSQL by Zabbix agent 2/tables.size.total,1h)=1'
+              name: 'Zabbix DB on PostgreSQL: Failed to fetch table sizes (or no data for 1h)'
+              priority: WARNING
+              description: |
+                The custom query zbxdb_tables.sql has returned nothing for an hour. Look at the state of the item "Get table sizes". Usual causes:
+                - the Zabbix agent 2 PostgreSQL plugin is not installed or not loaded,
+                - Plugins.PostgreSQL.CustomQueriesPath does not point to the directory with zbxdb_tables.sql,
+                - the connection macros {$TABLES.PG.*} are wrong or the user may not read the tables,
+                - the query fails, for example on a TimescaleDB function after an upgrade.
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: e984f28bba584cdfb9fb2c724848e44f
+          name: 'Total size of tables, change over 24h'
+          type: CALCULATED
+          key: tables.size.total.change
+          delay: 15m
+          value_type: FLOAT
+          units: B
+          params: 'last(//tables.size.total)-first(//tables.size.total,1d)'
+          description: 'How much the total size of tables grew (or shrank) in the last 24 hours. Until the total size has 24 hours of history, the change since its first value.'
+          tags:
+            - tag: component
+              value: tables
+        - uuid: 303dc1bc775e4f33a9d8daf564618053
+          name: 'Total size of tables without compression'
+          type: DEPENDENT
+          key: tables.size.total.raw
+          units: B
+          description: 'Size all tables of the public schema would take without compression: every hypertable with its compressed chunks at their size before compression, every other table at its size.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var data = JSON.parse(value);
+                  var total = 0;
+                  for (var i = 0; i < data.length; i++) {
+                      var size = parseInt(data[i].size_bytes, 10);
+                      if (isNaN(size)) {
+                          continue;
+                      }
+                      if (data[i].is_hypertable !== 'true') {
+                          total += size;
+                          continue;
+                      }
+                      var before = parseInt(data[i].before_compression_bytes, 10);
+                      if (isNaN(before)) {
+                          throw 'zbxdb_tables.sql on the agent is out of date: it returns no before_compression_bytes.';
+                      }
+                      total += before + (parseInt(data[i].uncompressed_bytes, 10) || 0);
+                  }
+                  return total;
+          master_item:
+            key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+          tags:
+            - tag: component
+              value: tables
+      discovery_rules:
+        - uuid: a6b5142022074198a6c9861dcab9daac
+          name: 'Tables discovery'
+          type: DEPENDENT
+          key: tables.discovery
+          delay: '0'
+          description: 'Discovers the tables larger than {$TABLES.SIZE} MB and the virtual table "other".'
+          item_prototypes:
+            - uuid: 8f56055532704a2884397b832a22852f
+              name: 'Table [{#TABLE.NAME}]: Compression ratio of compressed chunks'
+              type: DEPENDENT
+              key: 'table.chunks.compressed.ratio[{#TABLE.NAME}]'
+              value_type: FLOAT
+              description: 'Size of the compressed chunks of the hypertable before compression divided by their size on disk; 0 while no chunk is compressed.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var table = JSON.parse(value);
+                      var before = parseInt(table.before_compression_bytes, 10);
+                      if (isNaN(before)) {
+                          throw 'zbxdb_tables.sql on the agent is out of date: it returns no before_compression_bytes.';
+                      }
+                      var after = parseInt(table.compressed_bytes, 10) || 0;
+                      return after > 0 ? (before / after).toFixed(2) : 0;
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+              tags:
+                - tag: component
+                  value: compression
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: 8b95ecdb2a2948eca8b0364272e1cea2
+              name: 'Table [{#TABLE.NAME}]: Number of compressed chunks'
+              type: DEPENDENT
+              key: 'table.chunks.compressed[{#TABLE.NAME}]'
+              description: 'Number of compressed chunks of the hypertable.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].chunks_compressed.first()'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+              tags:
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: 274508d84c094b4cbb697761ac8ae6c4
+              name: 'Table [{#TABLE.NAME}]: Number of uncompressed chunks'
+              type: DEPENDENT
+              key: 'table.chunks.uncompressed[{#TABLE.NAME}]'
+              description: 'Number of uncompressed chunks of the hypertable. It stays level while compression keeps up and keeps rising when compression has stopped.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].chunks_uncompressed.first()'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+              tags:
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: 50f902960aba4fb8b501d31fd009d084
+              name: 'Table [{#TABLE.NAME}]: Number of chunks'
+              type: DEPENDENT
+              key: 'table.chunks[{#TABLE.NAME}]'
+              description: 'Number of all chunks of the hypertable. It stays level while the housekeeper drops old chunks.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].chunks_total.first()'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+              tags:
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: c6fdc15c17084da284cc4678c1c1a63e
+              name: 'Table [{#TABLE.NAME}]: Compression ratio'
+              type: DEPENDENT
+              key: 'table.compression.ratio[{#TABLE.NAME}]'
+              value_type: FLOAT
+              description: 'Size of the hypertable without compression divided by its size on disk; 1 while no chunk is compressed.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var table = JSON.parse(value);
+                      var before = parseInt(table.before_compression_bytes, 10);
+                      if (isNaN(before)) {
+                          throw 'zbxdb_tables.sql on the agent is out of date: it returns no before_compression_bytes.';
+                      }
+                      var size = parseInt(table.size_bytes, 10) || 0;
+                      var raw = before + (parseInt(table.uncompressed_bytes, 10) || 0);
+                      return size > 0 ? (raw / size).toFixed(2) : 0;
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+              tags:
+                - tag: component
+                  value: compression
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: 1f7cf67022924cde86c94c98dd69a7a0
+              name: 'Table [{#TABLE.NAME}]: Size, change over 24h'
+              type: CALCULATED
+              key: 'table.size.change[{#TABLE.NAME}]'
+              delay: 15m
+              value_type: FLOAT
+              units: B
+              params: 'last(//table.size[{#TABLE.NAME}])-first(//table.size[{#TABLE.NAME}],1d)'
+              description: 'How much the table grew (or shrank) in the last 24 hours. Until the size has 24 hours of history, the change since its first value.'
+              tags:
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: ac8c085ffab047a0ba3af88f79253541
+              name: 'Table [{#TABLE.NAME}]: Size of compressed chunks'
+              type: DEPENDENT
+              key: 'table.size.compressed[{#TABLE.NAME}]'
+              units: B
+              description: 'Size on disk of the compressed chunks of the hypertable.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].compressed_bytes.first()'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+              tags:
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: 53396a69a3ae4bb5adf92f746bb51b00
+              name: 'Table [{#TABLE.NAME}]: Size without compression'
+              type: DEPENDENT
+              key: 'table.size.raw[{#TABLE.NAME}]'
+              units: B
+              description: 'Size the hypertable would take without compression: its compressed chunks at their size before compression plus its uncompressed chunks.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].first()'
+                - type: JAVASCRIPT
+                  parameters:
+                    - |
+                      var table = JSON.parse(value);
+                      var before = parseInt(table.before_compression_bytes, 10);
+                      if (isNaN(before)) {
+                          throw 'zbxdb_tables.sql on the agent is out of date: it returns no before_compression_bytes.';
+                      }
+                      return before + (parseInt(table.uncompressed_bytes, 10) || 0);
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+              tags:
+                - tag: component
+                  value: compression
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: e1bdedd6e1454d30833594523c17ccc4
+              name: 'Table [{#TABLE.NAME}]: Size of uncompressed chunks'
+              type: DEPENDENT
+              key: 'table.size.uncompressed[{#TABLE.NAME}]'
+              units: B
+              description: 'Size on disk of the uncompressed chunks of the hypertable.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].uncompressed_bytes.first()'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: 'pgsql.custom.query["{$TABLES.PG.CONNSTRING}","{$TABLES.PG.USER}","{$TABLES.PG.PASSWORD}","{$TABLES.PG.DATABASE}","zbxdb_tables"]'
+              tags:
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+            - uuid: 0218c174a7fa48a780ed3b7eaca5d429
+              name: 'Table [{#TABLE.NAME}]: Size'
+              type: DEPENDENT
+              key: 'table.size[{#TABLE.NAME}]'
+              units: B
+              description: 'Size of the table, indexes and TOAST included; for a hypertable the size of all its chunks.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.tablename == ''{#TABLE.NAME}'')].size_bytes.first()'
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: tables.filtered
+              tags:
+                - tag: component
+                  value: tables
+                - tag: table
+                  value: '{#TABLE.NAME}'
+          master_item:
+            key: tables.filtered
+          lld_macro_paths:
+            - lld_macro: '{#TABLE.IS.HYPERTABLE}'
+              path: $.is_hypertable
+            - lld_macro: '{#TABLE.NAME}'
+              path: $.tablename
+          preprocessing:
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          overrides:
+            - name: 'Hypertable: tag the items'
+              step: '1'
+              filter:
+                conditions:
+                  - macro: '{#TABLE.IS.HYPERTABLE}'
+                    value: '^true$'
+              operations:
+                - operator: REGEXP
+                  value: '.*'
+                  tags:
+                    - tag: component
+                      value: hypertables
+                - operator: REGEXP
+                  value: ': Size$'
+                  tags:
+                    - tag: component
+                      value: compression
+            - name: 'Regular table: skip the hypertable items'
+              step: '2'
+              filter:
+                conditions:
+                  - macro: '{#TABLE.IS.HYPERTABLE}'
+                    value: '^false$'
+              operations:
+                - operator: REGEXP
+                  value: 'chunks|[Cc]ompression'
+                  discover: NO_DISCOVER
+            - name: 'Split disabled: skip the chunk sizes'
+              step: '3'
+              filter:
+                evaltype: AND
+                conditions:
+                  - macro: '{#TABLE.IS.HYPERTABLE}'
+                    value: '^true$'
+                  - macro: '{#TABLE.IS.HYPERTABLE}'
+                    value: '{$TABLES.SPLIT.COMPRESSION}'
+                    operator: NOT_MATCHES_REGEX
+              operations:
+                - operator: REGEXP
+                  value: 'Size of (un)?compressed chunks'
+                  discover: NO_DISCOVER
+      tags:
+        - tag: class
+          value: database
+        - tag: target
+          value: postgresql
+        - tag: target
+          value: zabbix
+      macros:
+        - macro: '{$TABLES.PG.CONNSTRING}'
+          value: 'tcp://localhost:5432'
+          description: 'URI or named session of the PostgreSQL instance.'
+        - macro: '{$TABLES.PG.DATABASE}'
+          value: zabbix
+          description: 'Name of the Zabbix database.'
+        - macro: '{$TABLES.PG.PASSWORD}'
+          type: SECRET_TEXT
+          description: 'Password of the PostgreSQL user.'
+        - macro: '{$TABLES.PG.USER}'
+          description: 'PostgreSQL user that may read the tables and the TimescaleDB catalog.'
+        - macro: '{$TABLES.SIZE}'
+          value: '10'
+          description: 'Size in MB above which a table is discovered on its own; smaller tables are summed into "other".'
+        - macro: '{$TABLES.SPLIT.COMPRESSION}'
+          value: 'true'
+          description: 'Set to "true" to collect the size of the compressed and of the uncompressed chunks of every hypertable as two more items. The total size of every table is always collected.'
+      dashboards:
+        - uuid: 7037fdfbb1e140ac9ef91223a9e84ca4
+          name: 'Zabbix DB tables size on PostgreSQL'
+          pages:
+            - name: Overview
+              widgets:
+                - type: item
+                  name: 'Total size of tables'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+                        key: tables.size.total
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: 7499FF
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: piechart
+                  name: 'Share of total size'
+                  'y': '3'
+                  width: '24'
+                  height: '8'
+                  fields:
+                    - type: INTEGER
+                      name: draw_type
+                      value: '1'
+                    - type: STRING
+                      name: ds.0.color
+                      value: 7499FF
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Table [*]: Size'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '8'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_value
+                      value: '1'
+                    - type: INTEGER
+                      name: merge
+                      value: '1'
+                    - type: INTEGER
+                      name: merge_percent
+                      value: '3'
+                    - type: INTEGER
+                      name: total_show
+                      value: '1'
+                    - type: STRING
+                      name: units
+                      value: B
+                    - type: INTEGER
+                      name: units_show
+                      value: '1'
+                    - type: INTEGER
+                      name: value_bold
+                      value: '1'
+                - type: topitems
+                  name: 'Largest tables'
+                  'y': '11'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.display
+                      value: '6'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Table [*]: Size'
+                    - type: STRING
+                      name: columns.0.sparkline.color
+                      value: 7499FF
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.to
+                      value: now
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '20'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: item
+                  name: 'Change over 24h'
+                  x: '18'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+                        key: tables.size.total.change
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: FFA059
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: svggraph
+                  name: 'Size by table'
+                  x: '24'
+                  'y': '3'
+                  width: '48'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color
+                      value: 7499FF
+                    - type: INTEGER
+                      name: ds.0.fill
+                      value: '4'
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Table [*]: Size'
+                    - type: INTEGER
+                      name: ds.0.stacked
+                      value: '1'
+                    - type: INTEGER
+                      name: ds.0.width
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: PGTAA
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: item
+                  name: 'Number of tables'
+                  x: '36'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+                        key: tables.count
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: 97AAB3
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: topitems
+                  name: 'Fastest growing tables'
+                  x: '36'
+                  'y': '11'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.display
+                      value: '6'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Table [*]: Size, change over 24h'
+                    - type: STRING
+                      name: columns.0.sparkline.color
+                      value: FFA059
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.to
+                      value: now
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '20'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: item
+                  name: 'Number of hypertables'
+                  x: '54'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+                        key: tables.hypertables.count
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: 97AAB3
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+            - name: Compression
+              widgets:
+                - type: item
+                  name: 'Size on disk'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+                        key: tables.size.total
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: 7499FF
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: topitems
+                  name: 'On disk'
+                  'y': '3'
+                  width: '20'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Table [*]: Size'
+                    - type: INTEGER
+                      name: columns.0.item_tags.0.operator
+                      value: '1'
+                    - type: STRING
+                      name: columns.0.item_tags.0.tag
+                      value: component
+                    - type: STRING
+                      name: columns.0.item_tags.0.value
+                      value: compression
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: svggraph
+                  name: 'Size without compression by hypertable'
+                  'y': '11'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color
+                      value: FFBF59
+                    - type: INTEGER
+                      name: ds.0.fill
+                      value: '4'
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Table [*]: Size without compression'
+                    - type: INTEGER
+                      name: ds.0.stacked
+                      value: '1'
+                    - type: INTEGER
+                      name: ds.0.width
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '3'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: PGTAD
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: item
+                  name: 'Size without compression'
+                  x: '18'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+                        key: tables.size.total.raw
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: FFBF59
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: topitems
+                  name: 'Without compression'
+                  x: '20'
+                  'y': '3'
+                  width: '20'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Table [*]: Size without compression'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: item
+                  name: 'Compression ratio'
+                  x: '36'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+                        key: tables.compression.ratio
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: 00C48C
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: svggraph
+                  name: 'Compression ratio by hypertable'
+                  x: '36'
+                  'y': '11'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color
+                      value: 00C48C
+                    - type: INTEGER
+                      name: ds.0.fill
+                      value: '0'
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Table [*]: Compression ratio'
+                    - type: INTEGER
+                      name: ds.0.width
+                      value: '2'
+                    - type: STRING
+                      name: lefty_min
+                      value: '0'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '3'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: PGTAE
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: topitems
+                  name: Ratio
+                  x: '40'
+                  'y': '3'
+                  width: '16'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Table [*]: Compression ratio'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: item
+                  name: 'Compression ratio, compressed chunks'
+                  x: '54'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+                        key: tables.hypertables.chunks.compressed.ratio
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: 00C48C
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: topitems
+                  name: 'Ratio, compressed chunks'
+                  x: '56'
+                  'y': '3'
+                  width: '16'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Table [*]: Compression ratio of compressed chunks'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+            - name: Hypertables
+              widgets:
+                - type: item
+                  name: 'Size of compressed chunks'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+                        key: tables.hypertables.size.compressed
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: 00C48C
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: piechart
+                  name: 'Compressed and uncompressed chunks'
+                  'y': '3'
+                  width: '24'
+                  height: '8'
+                  fields:
+                    - type: INTEGER
+                      name: draw_type
+                      value: '1'
+                    - type: STRING
+                      name: ds.0.color
+                      value: 00C48C
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Hypertables: Size of compressed chunks'
+                    - type: STRING
+                      name: ds.1.color
+                      value: FFA059
+                    - type: STRING
+                      name: ds.1.items.0
+                      value: 'Hypertables: Size of uncompressed chunks'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_value
+                      value: '1'
+                    - type: INTEGER
+                      name: total_show
+                      value: '1'
+                    - type: STRING
+                      name: units
+                      value: B
+                    - type: INTEGER
+                      name: units_show
+                      value: '1'
+                    - type: INTEGER
+                      name: value_bold
+                      value: '1'
+                - type: topitems
+                  name: 'Uncompressed chunks by hypertable'
+                  'y': '11'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: columns.0.display
+                      value: '2'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Table [*]: Number of uncompressed chunks'
+                    - type: STRING
+                      name: columns.0.max
+                      value: '30'
+                    - type: STRING
+                      name: columns.0.min
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.0.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.0.thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.1.color
+                      value: FFBF59
+                    - type: STRING
+                      name: columns.0.thresholds.1.threshold
+                      value: '12'
+                    - type: STRING
+                      name: columns.0.thresholds.2.color
+                      value: E45959
+                    - type: STRING
+                      name: columns.0.thresholds.2.threshold
+                      value: '20'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '20'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: item
+                  name: 'Size of uncompressed chunks'
+                  x: '18'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+                        key: tables.hypertables.size.uncompressed
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: FFA059
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: svggraph
+                  name: 'Size of chunks by hypertable'
+                  x: '24'
+                  'y': '3'
+                  width: '48'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color
+                      value: 00C48C
+                    - type: INTEGER
+                      name: ds.0.fill
+                      value: '4'
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Table [*]: Size of compressed chunks'
+                    - type: INTEGER
+                      name: ds.0.stacked
+                      value: '1'
+                    - type: INTEGER
+                      name: ds.0.width
+                      value: '1'
+                    - type: STRING
+                      name: ds.1.color
+                      value: FFA059
+                    - type: INTEGER
+                      name: ds.1.fill
+                      value: '4'
+                    - type: STRING
+                      name: ds.1.items.0
+                      value: 'Table [*]: Size of uncompressed chunks'
+                    - type: INTEGER
+                      name: ds.1.stacked
+                      value: '1'
+                    - type: INTEGER
+                      name: ds.1.width
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '3'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '5'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: PGTAB
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: item
+                  name: 'Compressed chunks'
+                  x: '36'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+                        key: tables.hypertables.chunks.compressed
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: 00C48C
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: svggraph
+                  name: 'Number of chunks by hypertable'
+                  x: '36'
+                  'y': '11'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: ds.0.color
+                      value: 7499FF
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Table [*]: Number of chunks'
+                    - type: INTEGER
+                      name: ds.0.width
+                      value: '2'
+                    - type: STRING
+                      name: lefty_min
+                      value: '0'
+                    - type: INTEGER
+                      name: legend_columns
+                      value: '3'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '4'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: PGTAC
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: item
+                  name: 'Uncompressed chunks'
+                  x: '54'
+                  width: '18'
+                  height: '3'
+                  fields:
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'Zabbix DB tables size on PostgreSQL by Zabbix agent 2'
+                        key: tables.hypertables.chunks.uncompressed
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: FFA059
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now

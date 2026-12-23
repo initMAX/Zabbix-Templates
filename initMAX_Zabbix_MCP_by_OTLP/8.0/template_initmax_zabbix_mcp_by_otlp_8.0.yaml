@@ -1,0 +1,2338 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+    - uuid: 612cd71d525444e8a35d3ec35f6272ee
+      name: Templates/initMAX
+  templates:
+    - uuid: 55b909cf3f69495c9c326d1208d83efa
+      template: 'initMAX Zabbix MCP by OTLP'
+      name: 'initMAX Zabbix MCP by OTLP'
+      description: |
+        Queries OpenTelemetry metrics, traces and logs from the initMAX Zabbix MCP Server in Zabbix APM. The dashboard shows clients, tool calls, latency, API failures, log errors, settings and telemetry delivery.
+
+        The host needs no interface or MCP token. Set {$ZABBIX.MCP.OTLP.SERVICE.NAME} to the service name exported by this instance.
+
+        More of our templates can be found on
+        https://git.initmax.cz/initMAX-Public/zabbix-templates
+
+        Developed by initMAX s.r.o.
+        https://www.initmax.com
+
+      wizard_ready: 'YES'
+      readme: |
+        ## Overview
+
+        Monitor tool usage, failures, latency, settings and log errors without connecting to the MCP server.
+
+        ## Requirements
+
+        Zabbix MCP Server 1.51 or later with OpenTelemetry support and a working [Zabbix 8.0 APM data source](https://www.initmax.com/wiki/zabbix-8-0-apm-setup/).
+
+        ## Setup
+
+        1. In **Settings → Telemetry**, enable metric export. Enable traces for percentiles and logs for error monitoring.
+        2. For a direct connection to the APM proxy, select **gRPC** or **gRPC + TLS** and enter its address and port (4317 by default). For mutual TLS, configure the CA, client certificate and key in the MCP server.
+        3. Enter the same **Service name** below. Use a unique name for each instance.
+        4. Create the host without interfaces. With the shared APM data source, the Zabbix server can query the data. Check **Telemetry: Series received** and **Version** in **Monitoring → Latest data**.
+
+      vendor:
+        name: 'initMAX s.r.o.'
+        version: 8.0-1
+      groups:
+        - name: Templates/initMAX
+      items:
+        - uuid: 73d18d985de4466a839f3f5934fc0a3e
+          name: 'Get Zabbix API requests'
+          type: TELEMETRY_QUERY
+          key: zabbix.mcp.otlp.api.get
+          delay: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          history: '0'
+          value_type: JSON
+          description: 'The counters of requests to the Zabbix API per Zabbix server and result, as last sent.'
+          time_shift: '{$ZABBIX.MCP.OTLP.TIME_SHIFT}'
+          lookback_limit: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          granularity: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          query:
+            signal_type: METRICS
+            columns:
+              - column: MetricName
+              - column: Attributes
+                attribute_key: server
+              - column: Attributes
+                attribute_key: result
+            aggregated_columns:
+              - function: MAX
+                column: Value
+                alias: value
+            filter:
+              evaltype: AND
+              conditions:
+                - column: MetricName
+                  value: zabbix_mcp_zabbix_api_requests_total
+                - column: ServiceName
+                  value: '{$ZABBIX.MCP.OTLP.SERVICE.NAME}'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 108e5f30f25948288684edde7e3211e9
+          name: 'Get refused requests'
+          type: TELEMETRY_QUERY
+          key: zabbix.mcp.otlp.auth.get
+          delay: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          history: '0'
+          value_type: JSON
+          description: 'The counters of requests with a refused token and of requests over the rate limit, as last sent.'
+          time_shift: '{$ZABBIX.MCP.OTLP.TIME_SHIFT}'
+          lookback_limit: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          granularity: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          query:
+            signal_type: METRICS
+            columns:
+              - column: MetricName
+              - column: Attributes
+                attribute_key: reason
+              - column: Attributes
+                attribute_key: caller
+              - column: Attributes
+                attribute_key: kind
+            aggregated_columns:
+              - function: MAX
+                column: Value
+                alias: value
+            filter:
+              evaltype: FORMULA
+              formula: '(A or B) and C'
+              conditions:
+                - column: MetricName
+                  value: zabbix_mcp_auth_rejected_total
+                  formulaid: A
+                - column: MetricName
+                  value: zabbix_mcp_rate_limited_total
+                  formulaid: B
+                - column: ServiceName
+                  value: '{$ZABBIX.MCP.OTLP.SERVICE.NAME}'
+                  formulaid: C
+          tags:
+            - tag: component
+              value: raw
+        - uuid: cf6c6ba39d8942d38304a5abde3a0d7f
+          name: 'Requests with a refused token per minute'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.auth.refused.rate
+          value_type: FLOAT
+          units: '!cpm'
+          description: 'Requests refused because of their token, per minute: not valid, expired, revoked or not allowed from the address. A request without a token is not counted.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_auth_rejected_total'')].value.sum()'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
+            - type: MULTIPLIER
+              parameters:
+                - '60'
+          master_item:
+            key: zabbix.mcp.otlp.auth.get
+          tags:
+            - tag: component
+              value: security
+          triggers:
+            - uuid: 7136a26e370b49af8f4ba58458aeeea9
+              expression: 'min(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.auth.refused.rate,10m)>{$ZABBIX.MCP.OTLP.AUTH.REFUSED.MAX.WARN}'
+              name: 'Zabbix MCP: Many requests with a refused token'
+              event_name: 'Zabbix MCP: Many requests with a refused token (over {$ZABBIX.MCP.OTLP.AUTH.REFUSED.MAX.WARN} a minute for 10m)'
+              opdata: 'Refused: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'Requests with a token the MCP server does not accept keep coming: a client with an old or expired token, or somebody trying tokens. The log of the MCP server names the address.'
+              tags:
+                - tag: scope
+                  value: security
+        - uuid: 5e1a034dd74748ce82e5d31538777225
+          name: 'Failed tool calls, in %'
+          type: CALCULATED
+          key: zabbix.mcp.otlp.calls.failed.pct
+          value_type: FLOAT
+          units: '%'
+          params: '100*avg(//zabbix.mcp.otlp.calls.failed.rate,10m)/(avg(//zabbix.mcp.otlp.calls.rate,10m)+(avg(//zabbix.mcp.otlp.calls.rate,10m)=0))'
+          description: 'The share of tool calls that failed in the last 10 minutes. 0 when there were no calls.'
+          preprocessing:
+            - type: CHECK_NOT_SUPPORTED
+              parameters:
+                - '0'
+                - 'not enough data'
+          tags:
+            - tag: component
+              value: usage
+        - uuid: 40e0cdb691484af2aa0a0d5f724293dc
+          name: 'Failed tool calls per minute'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.calls.failed.rate
+          value_type: FLOAT
+          units: '!cpm'
+          description: 'Tool calls that ended with an error, per minute: wrong arguments, a missing permission, or Zabbix not answering.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_tool_calls_total'' && @[''Attributes.result'']==''error'')].value.sum()'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
+            - type: MULTIPLIER
+              parameters:
+                - '60'
+          master_item:
+            key: zabbix.mcp.otlp.calls.get
+          tags:
+            - tag: component
+              value: usage
+        - uuid: 13a6c2af14e1452aa4e935362946f16a
+          name: 'Get tool calls'
+          type: TELEMETRY_QUERY
+          key: zabbix.mcp.otlp.calls.get
+          delay: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          history: '0'
+          value_type: JSON
+          description: 'The tool call counters per client, tool and result, as last sent.'
+          time_shift: '{$ZABBIX.MCP.OTLP.TIME_SHIFT}'
+          lookback_limit: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          granularity: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          query:
+            signal_type: METRICS
+            columns:
+              - column: MetricName
+              - column: Attributes
+                attribute_key: caller
+              - column: Attributes
+                attribute_key: kind
+              - column: Attributes
+                attribute_key: tool
+              - column: Attributes
+                attribute_key: result
+            aggregated_columns:
+              - function: MAX
+                column: Value
+                alias: value
+            filter:
+              evaltype: AND
+              conditions:
+                - column: MetricName
+                  value: zabbix_mcp_tool_calls_total
+                - column: ServiceName
+                  value: '{$ZABBIX.MCP.OTLP.SERVICE.NAME}'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 16734df4256541c9a77da1263870588e
+          name: 'Tool calls per minute'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.calls.rate
+          value_type: FLOAT
+          units: '!cpm'
+          description: 'Tool calls of all MCP clients, per minute.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_tool_calls_total'')].value.sum()'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
+            - type: MULTIPLIER
+              parameters:
+                - '60'
+          master_item:
+            key: zabbix.mcp.otlp.calls.get
+          tags:
+            - tag: component
+              value: usage
+        - uuid: acacc45dfbe6403c9640123f28887260
+          name: 'Get telemetry delivery'
+          type: TELEMETRY_QUERY
+          key: zabbix.mcp.otlp.delivery.get
+          delay: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          history: '0'
+          value_type: JSON
+          description: 'Minimum reported delivery status per signal and transport over the aggregation window.'
+          time_shift: '{$ZABBIX.MCP.OTLP.TIME_SHIFT}'
+          lookback_limit: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          granularity: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          query:
+            signal_type: METRICS
+            metric_point_type: GAUGE
+            columns:
+              - column: MetricName
+              - column: Attributes
+                attribute_key: signal
+              - column: Attributes
+                attribute_key: transport
+            aggregated_columns:
+              - function: MIN
+                column: Value
+                alias: value
+            filter:
+              evaltype: AND
+              conditions:
+                - column: MetricName
+                  value: zabbix_mcp_telemetry_delivery_up
+                - column: ServiceName
+                  value: '{$ZABBIX.MCP.OTLP.SERVICE.NAME}'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 0644db229ac74b4ba3a6160e14068607
+          name: 'Get tool durations'
+          type: TELEMETRY_QUERY
+          key: zabbix.mcp.otlp.duration.get
+          delay: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          history: '0'
+          value_type: JSON
+          description: 'The number of calls and the seconds spent per tool, as last sent.'
+          time_shift: '{$ZABBIX.MCP.OTLP.TIME_SHIFT}'
+          lookback_limit: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          granularity: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          query:
+            signal_type: METRICS
+            metric_point_type: HISTOGRAM
+            columns:
+              - column: MetricName
+              - column: Attributes
+                attribute_key: tool
+            aggregated_columns:
+              - function: MAX
+                column: Count
+                alias: count
+              - function: MAX
+                column: Sum
+                alias: sum
+            filter:
+              evaltype: AND
+              conditions:
+                - column: MetricName
+                  value: zabbix_mcp_tool_duration_seconds
+                - column: ServiceName
+                  value: '{$ZABBIX.MCP.OTLP.SERVICE.NAME}'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: eadb378780844f77b225c2ea7626ed0e
+          name: 'Get gauges'
+          type: TELEMETRY_QUERY
+          key: zabbix.mcp.otlp.gauge.get
+          delay: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          history: '0'
+          value_type: JSON
+          description: 'Version, peak sessions, last calls and expiry dates over the aggregation window.'
+          time_shift: '{$ZABBIX.MCP.OTLP.TIME_SHIFT}'
+          lookback_limit: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          granularity: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          query:
+            signal_type: METRICS
+            metric_point_type: GAUGE
+            columns:
+              - column: MetricName
+              - column: Attributes
+                attribute_key: version
+              - column: Attributes
+                attribute_key: caller
+              - column: Attributes
+                attribute_key: kind
+              - column: Attributes
+                attribute_key: token
+            aggregated_columns:
+              - function: MAX
+                column: Value
+                alias: value
+            filter:
+              evaltype: FORMULA
+              formula: '(A or B or C or D) and E'
+              conditions:
+                - column: MetricName
+                  value: zabbix_mcp_build_info
+                  formulaid: A
+                - column: MetricName
+                  value: zabbix_mcp_sessions
+                  formulaid: B
+                - column: MetricName
+                  value: zabbix_mcp_caller_last_call_timestamp_seconds
+                  formulaid: C
+                - column: MetricName
+                  value: zabbix_mcp_token_expiry_timestamp_seconds
+                  formulaid: D
+                - column: ServiceName
+                  value: '{$ZABBIX.MCP.OTLP.SERVICE.NAME}'
+                  formulaid: E
+          tags:
+            - tag: component
+              value: raw
+        - uuid: d142b18bd2c240448f763d9f9abb8c99
+          name: 'Log: Errors'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.logs.errors
+          description: 'Error records the MCP server wrote to its log in the last {$ZABBIX.MCP.OTLP.INTERVAL}. 0 also when it does not send logs.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.SeverityNumber >= 17 && @.SeverityNumber <= 24)].count.sum()'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+          master_item:
+            key: zabbix.mcp.otlp.logs.get
+          tags:
+            - tag: component
+              value: log
+          triggers:
+            - uuid: 36530f25d4124d77aeb0487c52cbd79f
+              expression: 'sum(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.logs.errors,10m)>{$ZABBIX.MCP.OTLP.LOG.ERRORS.MAX.WARN}'
+              name: 'Zabbix MCP: Errors in the log'
+              event_name: 'Zabbix MCP: Errors in the log (over {$ZABBIX.MCP.OTLP.LOG.ERRORS.MAX.WARN} in 10m)'
+              opdata: 'Errors: {ITEM.LASTVALUE1}'
+              priority: WARNING
+              description: 'The MCP server writes errors to its log. The operational data shows the latest interval count. See APM → Logs for individual messages.'
+              tags:
+                - tag: scope
+                  value: notice
+        - uuid: 41cb9f9a78b542a499bcebc0328018f3
+          name: 'Get log errors'
+          type: TELEMETRY_QUERY
+          key: zabbix.mcp.otlp.logs.errors.get
+          delay: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          history: '0'
+          value_type: JSON
+          description: 'The error records of the log since the last query.'
+          time_shift: '{$ZABBIX.MCP.OTLP.TIME_SHIFT}'
+          lookback_limit: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          granularity: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          query:
+            signal_type: LOGS
+            columns:
+              - column: Timestamp
+              - column: ScopeName
+              - column: Body
+            aggregated_columns:
+              - alias: count
+            filter:
+              evaltype: AND
+              conditions:
+                - column: ServiceName
+                  value: '{$ZABBIX.MCP.OTLP.SERVICE.NAME}'
+                - column: SeverityNumber
+                  value: '17'
+                  operator: GREATER_OR_EQUAL
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 0c14c4661a474493a5527ba59e71b93d
+          name: 'Get log counts'
+          type: TELEMETRY_QUERY
+          key: zabbix.mcp.otlp.logs.get
+          delay: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          history: '0'
+          value_type: JSON
+          description: 'The number of log records per severity since the last query. Empty when the MCP server does not send logs.'
+          time_shift: '{$ZABBIX.MCP.OTLP.TIME_SHIFT}'
+          lookback_limit: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          granularity: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          query:
+            signal_type: LOGS
+            columns:
+              - column: SeverityNumber
+            aggregated_columns:
+              - alias: count
+            filter:
+              evaltype: AND
+              conditions:
+                - column: ServiceName
+                  value: '{$ZABBIX.MCP.OTLP.SERVICE.NAME}'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 5fd2f50ac09c412aa7aca92947f2a180
+          name: 'Log: Last error'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.logs.last_error
+          value_type: TEXT
+          description: 'The last error in the latest second with errors. If several errors share that second, the query sorts them by scope and message. See APM → Logs for subsecond ordering.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[-1].Body'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: zabbix.mcp.otlp.logs.errors.get
+          tags:
+            - tag: component
+              value: log
+        - uuid: 65991f1554cd40ec8ccd8f9ce38e5cf9
+          name: 'Log: Warnings'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.logs.warnings
+          description: 'Warning records the MCP server wrote to its log in the last {$ZABBIX.MCP.OTLP.INTERVAL}. 0 also when it does not send logs.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.SeverityNumber >= 13 && @.SeverityNumber <= 16)].count.sum()'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+          master_item:
+            key: zabbix.mcp.otlp.logs.get
+          tags:
+            - tag: component
+              value: log
+        - uuid: 9eed457398f844a6b6743dc4c968b822
+          name: 'Requests over the rate limit per minute'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.rate_limited.rate
+          value_type: FLOAT
+          units: '!cpm'
+          description: 'Zabbix API requests not made because the client had used up `rate_limit` of the MCP server, per minute.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_rate_limited_total'')].value.sum()'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+            - type: CHANGE_PER_SECOND
+            - type: MULTIPLIER
+              parameters:
+                - '60'
+          master_item:
+            key: zabbix.mcp.otlp.auth.get
+          tags:
+            - tag: component
+              value: usage
+        - uuid: 0c966776e62244f6b9704524699e09df
+          name: 'Telemetry: Series received'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.series
+          description: 'How many gauge series the last query found. 0 or no value means no telemetry arrives.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.length()
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '0'
+          master_item:
+            key: zabbix.mcp.otlp.gauge.get
+          tags:
+            - tag: component
+              value: telemetry
+          triggers:
+            - uuid: c19a1c65f9ce40ddb428d1088e272b28
+              expression: 'nodata(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.series,15m)=1 or (max(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.series,10m)=0 and count(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.series,10m:now-10m)>0)'
+              name: 'Zabbix MCP: No telemetry received'
+              event_name: 'Zabbix MCP: No telemetry received (empty queries for 10m or no data for 15m)'
+              priority: HIGH
+              description: 'Gauge queries have been empty for 10 minutes or have returned no data for 15 minutes. Verify {$ZABBIX.MCP.OTLP.SERVICE.NAME}, metric export in the MCP server, proxy ingestion and the APM data source.'
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: 0b8c47cb096c4de39547dd98b15a2dff
+          name: 'Open MCP sessions'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.sessions
+          description: 'Peak open MCP sessions in the aggregation window over the streamable HTTP transport. A client of the 2026-07-28 protocol has none, and over SSE or stdio there is no value.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_sessions'')].value.first()'
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: zabbix.mcp.otlp.gauge.get
+          tags:
+            - tag: component
+              value: usage
+        - uuid: 3654e971318a4f469c9533bef4f819dd
+          name: 'Get setting choices'
+          type: TELEMETRY_QUERY
+          key: zabbix.mcp.otlp.setting.choices.get
+          delay: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          history: '0'
+          value_type: JSON
+          description: 'The choices in the settings of the MCP server, as last sent.'
+          time_shift: '{$ZABBIX.MCP.OTLP.TIME_SHIFT}'
+          lookback_limit: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          granularity: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          query:
+            signal_type: METRICS
+            metric_point_type: GAUGE
+            columns:
+              - column: MetricName
+              - column: Attributes
+                attribute_key: kind
+              - column: Attributes
+                attribute_key: name
+              - column: Attributes
+                attribute_key: setting
+              - column: Attributes
+                attribute_key: value
+            aggregated_columns:
+              - function: MAX
+                column: Value
+                alias: value
+            filter:
+              evaltype: AND
+              conditions:
+                - column: MetricName
+                  value: zabbix_mcp_setting_info
+                - column: ServiceName
+                  value: '{$ZABBIX.MCP.OTLP.SERVICE.NAME}'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: e3491f7a52b64947b9f63c4180057d12
+          name: 'Get setting values'
+          type: TELEMETRY_QUERY
+          key: zabbix.mcp.otlp.setting.values.get
+          delay: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          history: '0'
+          value_type: JSON
+          description: 'The limits and lifetimes in the settings of the MCP server, as last sent.'
+          time_shift: '{$ZABBIX.MCP.OTLP.TIME_SHIFT}'
+          lookback_limit: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          granularity: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          query:
+            signal_type: METRICS
+            metric_point_type: GAUGE
+            columns:
+              - column: MetricName
+              - column: Attributes
+                attribute_key: kind
+              - column: Attributes
+                attribute_key: name
+              - column: Attributes
+                attribute_key: setting
+            aggregated_columns:
+              - function: MAX
+                column: Value
+                alias: value
+            filter:
+              evaltype: AND
+              conditions:
+                - column: MetricName
+                  value: zabbix_mcp_setting_value
+                - column: ServiceName
+                  value: '{$ZABBIX.MCP.OTLP.SERVICE.NAME}'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: d573ba8b9046413ea6fddb84d78926af
+          name: 'Get settings'
+          type: TELEMETRY_QUERY
+          key: zabbix.mcp.otlp.settings.get
+          delay: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          history: '0'
+          value_type: JSON
+          description: 'What is switched on and off in the settings of the MCP server, as last sent.'
+          time_shift: '{$ZABBIX.MCP.OTLP.TIME_SHIFT}'
+          lookback_limit: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          granularity: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          query:
+            signal_type: METRICS
+            metric_point_type: GAUGE
+            columns:
+              - column: MetricName
+              - column: Attributes
+                attribute_key: kind
+              - column: Attributes
+                attribute_key: name
+              - column: Attributes
+                attribute_key: setting
+            aggregated_columns:
+              - function: MAX
+                column: Value
+                alias: value
+            filter:
+              evaltype: AND
+              conditions:
+                - column: MetricName
+                  value: zabbix_mcp_setting_enabled
+                - column: ServiceName
+                  value: '{$ZABBIX.MCP.OTLP.SERVICE.NAME}'
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 5b41913376874128ac895ccbf598459e
+          name: 'Get tool call traces'
+          type: TELEMETRY_QUERY
+          key: zabbix.mcp.otlp.traces.get
+          delay: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          history: '0'
+          value_type: JSON
+          description: 'Count and duration of the traced tool calls of the last {$ZABBIX.MCP.OTLP.TRACES.WINDOW}. Empty when the MCP server does not send traces.'
+          time_shift: '{$ZABBIX.MCP.OTLP.TIME_SHIFT}'
+          lookback_limit: '{$ZABBIX.MCP.OTLP.TRACES.WINDOW}'
+          granularity: '{$ZABBIX.MCP.OTLP.TRACES.WINDOW}'
+          query:
+            columns:
+              - column: SpanAttributes
+                attribute_key: gen_ai.tool.name
+            aggregated_columns:
+              - alias: count
+              - function: PERCENTILE
+                column: Duration
+                parameters:
+                  - '95'
+                alias: p95
+            filter:
+              evaltype: AND
+              conditions:
+                - column: ServiceName
+                  value: '{$ZABBIX.MCP.OTLP.SERVICE.NAME}'
+                - column: SpanAttributes
+                  attribute_key: mcp.method.name
+                  value: tools/call
+          tags:
+            - tag: component
+              value: raw
+        - uuid: 6a6f201957ee49bc8c6eb0898480e3f9
+          name: Version
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.version
+          value_type: CHAR
+          description: 'The version of the MCP server.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_build_info'')][''Attributes.version''].first()'
+              error_handler: DISCARD_VALUE
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          master_item:
+            key: zabbix.mcp.otlp.gauge.get
+          tags:
+            - tag: component
+              value: application
+          triggers:
+            - uuid: cc31f8222d724f4390a90f32a14e8153
+              expression: 'last(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.version,#1)<>last(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.version,#2) and length(last(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.version))>0'
+              name: 'Zabbix MCP: Version has changed'
+              event_name: 'Zabbix MCP: Version has changed (new version: {ITEM.VALUE})'
+              priority: INFO
+              description: 'The MCP server runs another version. Acknowledge to close the problem manually.'
+              manual_close: 'YES'
+              tags:
+                - tag: scope
+                  value: notice
+      discovery_rules:
+        - uuid: 0c7d158b76654d97b7ffe7b631b23884
+          name: 'MCP client discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.client.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#CLIENT}'
+                value: '{$ZABBIX.MCP.OTLP.CLIENT.NAME.MATCHES}'
+              - macro: '{#CLIENT}'
+                value: '{$ZABBIX.MCP.OTLP.CLIENT.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the MCP tokens and OAuth clients that have called a tool since the MCP server started.'
+          item_prototypes:
+            - uuid: 1f7da3b02b674e178545e9b2eff71c1d
+              name: 'Client [{#CLIENT}]: Failed calls per minute'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.client.calls.failed.rate[{#KIND},{#CLIENT}]'
+              value_type: FLOAT
+              units: '!cpm'
+              description: 'Tool calls of this client that ended with an error, per minute.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.MetricName==''zabbix_mcp_tool_calls_total'' && @[''Attributes.caller'']=="{#CLIENT}" && @[''Attributes.kind'']=="{#KIND}" && @[''Attributes.result'']==''error'')].value.sum()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '0'
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '60'
+              master_item:
+                key: zabbix.mcp.otlp.calls.get
+              tags:
+                - tag: client
+                  value: '{#CLIENT}'
+                - tag: component
+                  value: client
+            - uuid: 7cbca0b0ba5940f297e9eb3aa3b90139
+              name: 'Client [{#CLIENT}]: Calls per minute'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.client.calls.rate[{#KIND},{#CLIENT}]'
+              value_type: FLOAT
+              units: '!cpm'
+              description: 'Tool calls of this client, per minute. {#KIND}: an MCP token or an OAuth client.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.MetricName==''zabbix_mcp_tool_calls_total'' && @[''Attributes.caller'']=="{#CLIENT}" && @[''Attributes.kind'']=="{#KIND}")].value.sum()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '0'
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '60'
+              master_item:
+                key: zabbix.mcp.otlp.calls.get
+              tags:
+                - tag: client
+                  value: '{#CLIENT}'
+                - tag: component
+                  value: client
+            - uuid: cc1f3ce3a97d42a8a9a42a410c05ce9c
+              name: 'Client [{#CLIENT}]: Last call'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.client.last_call[{#KIND},{#CLIENT}]'
+              trends: '0'
+              units: unixtime
+              description: 'When this client last called a tool.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.MetricName==''zabbix_mcp_caller_last_call_timestamp_seconds'' && @[''Attributes.caller'']=="{#CLIENT}" && @[''Attributes.kind'']=="{#KIND}")].value.first()'
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: zabbix.mcp.otlp.gauge.get
+              tags:
+                - tag: client
+                  value: '{#CLIENT}'
+                - tag: component
+                  value: client
+          master_item:
+            key: zabbix.mcp.otlp.gauge.get
+          lld_macro_paths:
+            - lld_macro: '{#CLIENT}'
+              path: '$.[''Attributes.caller'']'
+            - lld_macro: '{#KIND}'
+              path: '$.[''Attributes.kind'']'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_caller_last_call_timestamp_seconds'')]'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '[]'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: a757c3b07e734fc8925cad53ed4be351
+          name: 'Zabbix API request discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.server.requests.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#SERVER}'
+                value: '{$ZABBIX.MCP.OTLP.SERVER.NAME.MATCHES}'
+              - macro: '{#SERVER}'
+                value: '{$ZABBIX.MCP.OTLP.SERVER.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the Zabbix servers configured in the MCP server.'
+          item_prototypes:
+            - uuid: 6add8c8c959348daa6244cb793baf816
+              name: 'Zabbix server [{#SERVER}]: Failed API requests, in %'
+              type: CALCULATED
+              key: 'zabbix.mcp.otlp.server.requests.failed.pct[{#SERVER}]'
+              value_type: FLOAT
+              units: '%'
+              params: '100*avg(//zabbix.mcp.otlp.server.requests.failed.rate[{#SERVER}],10m)/(avg(//zabbix.mcp.otlp.server.requests.rate[{#SERVER}],10m)+(avg(//zabbix.mcp.otlp.server.requests.rate[{#SERVER}],10m)=0))'
+              description: 'The share of requests to the API of this Zabbix server that failed in the last 10 minutes. 0 when there were none.'
+              preprocessing:
+                - type: CHECK_NOT_SUPPORTED
+                  parameters:
+                    - '0'
+                    - 'not enough data'
+              tags:
+                - tag: component
+                  value: zabbix-api
+                - tag: server
+                  value: '{#SERVER}'
+              trigger_prototypes:
+                - uuid: a1be0c80fa854bb9a3588735437d3f4c
+                  expression: 'min(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.server.requests.failed.pct[{#SERVER}],10m)>{$ZABBIX.MCP.OTLP.SERVER.FAILED.PCT.MAX.WARN}'
+                  name: 'Zabbix MCP: Zabbix server [{#SERVER}]: API requests fail'
+                  event_name: 'Zabbix MCP: Zabbix server [{#SERVER}]: API requests fail (over {$ZABBIX.MCP.OTLP.SERVER.FAILED.PCT.MAX.WARN}% for 10m)'
+                  opdata: 'Failed: {ITEM.LASTVALUE1}'
+                  priority: AVERAGE
+                  description: 'Most requests to the API of this Zabbix server fail: it is unreachable, refuses the credentials, or answers with errors. The log of the MCP server names the reason.'
+                  tags:
+                    - tag: scope
+                      value: availability
+            - uuid: 9648e3593ab449569152c2d7f3d13b38
+              name: 'Zabbix server [{#SERVER}]: Failed API requests per minute'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.server.requests.failed.rate[{#SERVER}]'
+              value_type: FLOAT
+              units: '!cpm'
+              description: 'Requests to the API of this Zabbix server that failed, per minute: no answer, or an error of the API.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.MetricName==''zabbix_mcp_zabbix_api_requests_total'' && @[''Attributes.server'']=="{#SERVER}" && @[''Attributes.result'']==''error'')].value.sum()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '0'
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '60'
+              master_item:
+                key: zabbix.mcp.otlp.api.get
+              tags:
+                - tag: component
+                  value: zabbix-api
+                - tag: server
+                  value: '{#SERVER}'
+            - uuid: f926eb9a0e3e4125b687f17141387487
+              name: 'Zabbix server [{#SERVER}]: API requests per minute'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.server.requests.rate[{#SERVER}]'
+              value_type: FLOAT
+              units: '!cpm'
+              description: 'Requests the MCP server made to the API of this Zabbix server for its clients, per minute.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.MetricName==''zabbix_mcp_zabbix_api_requests_total'' && @[''Attributes.server'']=="{#SERVER}")].value.sum()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '0'
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '60'
+              master_item:
+                key: zabbix.mcp.otlp.api.get
+              tags:
+                - tag: component
+                  value: zabbix-api
+                - tag: server
+                  value: '{#SERVER}'
+          master_item:
+            key: zabbix.mcp.otlp.api.get
+          lld_macro_paths:
+            - lld_macro: '{#SERVER}'
+              path: '$.[''Attributes.server'']'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_zabbix_api_requests_total'' && @[''Attributes.result'']==''ok'')]'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '[]'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: 23b94188e3c7452794158567d555702a
+          name: 'Setting choice discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.setting.choice.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#NAME}'
+                value: '{$ZABBIX.MCP.OTLP.SETTING.NAME.MATCHES}'
+              - macro: '{#NAME}'
+                value: '{$ZABBIX.MCP.OTLP.SETTING.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the choices in the settings of the MCP server: transport, log level and the like. Needs Zabbix MCP Server 1.51.'
+          item_prototypes:
+            - uuid: acd26f8f41044f679a7360636dfcc3f2
+              name: 'Setting choice [{#KIND}: {#NAME}]: {#SETTING}'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.setting.choice[{#KIND},{#NAME},{#SETTING}]'
+              value_type: CHAR
+              description: 'What is chosen now; "not set" when the setting is left empty. For a few minutes after a change the old and the new choice are both in the telemetry.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.MetricName==''zabbix_mcp_setting_info'' && @[''Attributes.kind'']=="{#KIND}" && @[''Attributes.name'']=="{#NAME}" && @[''Attributes.setting'']=="{#SETTING}")][''Attributes.value''].first()'
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: zabbix.mcp.otlp.setting.choices.get
+              tags:
+                - tag: component
+                  value: choice
+                - tag: kind
+                  value: '{#KIND}'
+                - tag: setting
+                  value: '{#SETTING}'
+              trigger_prototypes:
+                - uuid: 1db756dd98ac40afa99841f8167303e2
+                  expression: 'last(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.setting.choice[{#KIND},{#NAME},{#SETTING}],#1)<>last(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.setting.choice[{#KIND},{#NAME},{#SETTING}],#2)'
+                  name: 'Zabbix MCP: Setting choice [{#KIND}: {#NAME}]: {#SETTING} has changed'
+                  event_name: 'Zabbix MCP: Setting choice [{#KIND}: {#NAME}]: {#SETTING} has changed (now: {ITEM.VALUE})'
+                  priority: INFO
+                  description: 'Somebody changed this in the settings of the MCP server. The audit log in its admin portal says who. Acknowledge to close the problem manually.'
+                  manual_close: 'YES'
+                  tags:
+                    - tag: scope
+                      value: notice
+          master_item:
+            key: zabbix.mcp.otlp.setting.choices.get
+          lld_macro_paths:
+            - lld_macro: '{#KIND}'
+              path: '$.[''Attributes.kind'']'
+            - lld_macro: '{#NAME}'
+              path: '$.[''Attributes.name'']'
+            - lld_macro: '{#SETTING}'
+              path: '$.[''Attributes.setting'']'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_setting_info'')]'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '[]'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: a6e33cd4a4aa451d86ebf8f8df554922
+          name: 'Setting discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.setting.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#NAME}'
+                value: '{$ZABBIX.MCP.OTLP.SETTING.NAME.MATCHES}'
+              - macro: '{#NAME}'
+                value: '{$ZABBIX.MCP.OTLP.SETTING.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the switches in the settings of the MCP server, of its MCP tokens, OAuth clients and Zabbix servers. Needs Zabbix MCP Server 1.51.'
+          item_prototypes:
+            - uuid: fd5016b0bd9b46069250be94adeeebcc
+              name: 'Setting [{#KIND}: {#NAME}]: {#SETTING}'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.setting[{#KIND},{#NAME},{#SETTING}]'
+              description: 'Whether this is switched on. Enabled always means that something is allowed or active: "write" is the opposite of the read-only mode. {#KIND}: the MCP server itself (server), an MCP token, an OAuth client or a Zabbix server behind it (zabbix).'
+              valuemap:
+                name: 'Setting state'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.MetricName==''zabbix_mcp_setting_enabled'' && @[''Attributes.kind'']=="{#KIND}" && @[''Attributes.name'']=="{#NAME}" && @[''Attributes.setting'']=="{#SETTING}")].value.first()'
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: zabbix.mcp.otlp.settings.get
+              tags:
+                - tag: component
+                  value: setting
+                - tag: kind
+                  value: '{#KIND}'
+                - tag: setting
+                  value: '{#SETTING}'
+              trigger_prototypes:
+                - uuid: a17eeb453b854124b60fa12dd6a2aa3f
+                  expression: 'last(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.setting[{#KIND},{#NAME},{#SETTING}],#1)<>last(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.setting[{#KIND},{#NAME},{#SETTING}],#2)'
+                  name: 'Zabbix MCP: Setting [{#KIND}: {#NAME}]: {#SETTING} has changed'
+                  event_name: 'Zabbix MCP: Setting [{#KIND}: {#NAME}]: {#SETTING} has changed (now: {ITEM.VALUE})'
+                  priority: INFO
+                  description: 'Somebody switched this on or off. The audit log in the admin portal of the MCP server says who. Acknowledge to close the problem manually.'
+                  manual_close: 'YES'
+                  tags:
+                    - tag: scope
+                      value: notice
+          master_item:
+            key: zabbix.mcp.otlp.settings.get
+          lld_macro_paths:
+            - lld_macro: '{#KIND}'
+              path: '$.[''Attributes.kind'']'
+            - lld_macro: '{#NAME}'
+              path: '$.[''Attributes.name'']'
+            - lld_macro: '{#SETTING}'
+              path: '$.[''Attributes.setting'']'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_setting_enabled'')]'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '[]'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: 2f5ce2b43306415aa8ec3afb56349e4a
+          name: 'Setting value discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.setting.value.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#NAME}'
+                value: '{$ZABBIX.MCP.OTLP.SETTING.NAME.MATCHES}'
+              - macro: '{#NAME}'
+                value: '{$ZABBIX.MCP.OTLP.SETTING.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the limits and lifetimes in the settings of the MCP server. Needs Zabbix MCP Server 1.51.'
+          item_prototypes:
+            - uuid: a8f7a54f97ab411f8a288370f2fb1a81
+              name: 'Setting value [{#KIND}: {#NAME}]: {#SETTING}'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.setting.value[{#KIND},{#NAME},{#SETTING}]'
+              value_type: FLOAT
+              description: 'A limit or a lifetime as it is in force now. The name of the setting says the unit where there is one (seconds, days, chars); the others are counts.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.MetricName==''zabbix_mcp_setting_value'' && @[''Attributes.kind'']=="{#KIND}" && @[''Attributes.name'']=="{#NAME}" && @[''Attributes.setting'']=="{#SETTING}")].value.first()'
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: zabbix.mcp.otlp.setting.values.get
+              tags:
+                - tag: component
+                  value: limit
+                - tag: kind
+                  value: '{#KIND}'
+                - tag: setting
+                  value: '{#SETTING}'
+              trigger_prototypes:
+                - uuid: 5c38c4d9e47a4c7da27b1de9819878f7
+                  expression: 'last(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.setting.value[{#KIND},{#NAME},{#SETTING}],#1)<>last(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.setting.value[{#KIND},{#NAME},{#SETTING}],#2)'
+                  name: 'Zabbix MCP: Setting value [{#KIND}: {#NAME}]: {#SETTING} has changed'
+                  event_name: 'Zabbix MCP: Setting value [{#KIND}: {#NAME}]: {#SETTING} has changed (now: {ITEM.VALUE})'
+                  priority: INFO
+                  description: 'Somebody changed this in the settings of the MCP server. The audit log in its admin portal says who. Acknowledge to close the problem manually.'
+                  manual_close: 'YES'
+                  tags:
+                    - tag: scope
+                      value: notice
+          master_item:
+            key: zabbix.mcp.otlp.setting.values.get
+          lld_macro_paths:
+            - lld_macro: '{#KIND}'
+              path: '$.[''Attributes.kind'']'
+            - lld_macro: '{#NAME}'
+              path: '$.[''Attributes.name'']'
+            - lld_macro: '{#SETTING}'
+              path: '$.[''Attributes.setting'']'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_setting_value'')]'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '[]'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: 8a15378e80f24cda80edd897045f1443
+          name: 'Telemetry delivery discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.telemetry.discovery
+          description: 'Discovers what the MCP server sends to an OpenTelemetry collector: traces, metrics, logs. Empty while its telemetry is switched off.'
+          item_prototypes:
+            - uuid: f520d6867c4247ca8bbe504b30636289
+              name: 'Telemetry [{#SIGNAL}]: Delivery'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.telemetry.delivery[{#SIGNAL}]'
+              description: 'A zero means at least one failed delivery was reported within the aggregation window. If metrics stop arriving entirely, see "No telemetry received".'
+              valuemap:
+                name: 'Service state'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.MetricName==''zabbix_mcp_telemetry_delivery_up'' && @[''Attributes.signal'']=="{#SIGNAL}")].value.first()'
+                  error_handler: DISCARD_VALUE
+              master_item:
+                key: zabbix.mcp.otlp.delivery.get
+              tags:
+                - tag: component
+                  value: telemetry
+                - tag: signal
+                  value: '{#SIGNAL}'
+              trigger_prototypes:
+                - uuid: a11592cf59a547d88f42cb39d2437c11
+                  expression: |
+                    max(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.telemetry.delivery[{#SIGNAL}],5m)=0
+                    and count(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.telemetry.delivery[{#SIGNAL}],5m:now-5m,"eq",0)>0
+                  name: 'Zabbix MCP: Telemetry [{#SIGNAL}] does not reach the collector'
+                  event_name: 'Zabbix MCP: Telemetry [{#SIGNAL}] does not reach the collector (for 5m)'
+                  priority: WARNING
+                  description: 'All delivery samples in the last five minutes failed, with at least one failure in the preceding five minutes. This avoids an alert on the first failure after a gap. Check the MCP server log, collector availability, endpoint, protocol and certificates.'
+                  tags:
+                    - tag: scope
+                      value: availability
+            - uuid: 7b9b580bdab74d399816ec1d10b95619
+              name: 'Telemetry [{#SIGNAL}]: Sent over'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.telemetry.transport[{#SIGNAL}]'
+              value_type: CHAR
+              description: 'How it is sent: http, https, grpc or grpc+tls (gRPC with TLS); none when telemetry is switched on but could not start.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.MetricName==''zabbix_mcp_telemetry_delivery_up'' && @[''Attributes.signal'']=="{#SIGNAL}")][''Attributes.transport''].first()'
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: zabbix.mcp.otlp.delivery.get
+              tags:
+                - tag: component
+                  value: telemetry
+                - tag: signal
+                  value: '{#SIGNAL}'
+          master_item:
+            key: zabbix.mcp.otlp.delivery.get
+          lld_macro_paths:
+            - lld_macro: '{#SIGNAL}'
+              path: '$.[''Attributes.signal'']'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_telemetry_delivery_up'')]'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '[]'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: 28c3bb0878f24e1da139dc56942560a8
+          name: 'MCP token expiry discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.token.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#TOKEN}'
+                value: '{$ZABBIX.MCP.OTLP.TOKEN.NAME.MATCHES}'
+              - macro: '{#TOKEN}'
+                value: '{$ZABBIX.MCP.OTLP.TOKEN.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the MCP tokens that have an expiry date.'
+          item_prototypes:
+            - uuid: 9dabe29242404440ad1ddb90d1459721
+              name: 'MCP token [{#TOKEN}]: Expires on'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.token.expiry[{#TOKEN}]'
+              trends: '0'
+              units: unixtime
+              description: 'When this MCP token expires. The client that uses it stops working then.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.MetricName==''zabbix_mcp_token_expiry_timestamp_seconds'' && @[''Attributes.token'']=="{#TOKEN}")].value.first()'
+                  error_handler: DISCARD_VALUE
+                - type: DISCARD_UNCHANGED_HEARTBEAT
+                  parameters:
+                    - 1h
+              master_item:
+                key: zabbix.mcp.otlp.gauge.get
+              tags:
+                - tag: component
+                  value: token
+                - tag: token
+                  value: '{#TOKEN}'
+              trigger_prototypes:
+                - uuid: 9c7ecf5e67f14725975719eae0e9fd2c
+                  expression: 'last(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.token.expiry[{#TOKEN}])-now()<{$ZABBIX.MCP.OTLP.TOKEN.EXPIRY.WARN}*86400'
+                  name: 'Zabbix MCP: MCP token [{#TOKEN}] expires soon'
+                  event_name: 'Zabbix MCP: MCP token [{#TOKEN}] expires soon (in less than {$ZABBIX.MCP.OTLP.TOKEN.EXPIRY.WARN} days)'
+                  opdata: 'Expires on: {ITEM.LASTVALUE1}'
+                  priority: WARNING
+                  description: 'The MCP token expires soon or has expired, and the client that uses it stops working. Create a new one in the admin portal (MCP Tokens), give it to the client and revoke the old one. Acknowledge to close the problem manually.'
+                  manual_close: 'YES'
+                  tags:
+                    - tag: scope
+                      value: notice
+          master_item:
+            key: zabbix.mcp.otlp.gauge.get
+          lld_macro_paths:
+            - lld_macro: '{#TOKEN}'
+              path: '$.[''Attributes.token'']'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_token_expiry_timestamp_seconds'')]'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '[]'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+        - uuid: 82255ce6fe544f4783cc550e10e57ddc
+          name: 'Tool discovery'
+          type: DEPENDENT
+          key: zabbix.mcp.otlp.tool.discovery
+          filter:
+            evaltype: AND
+            conditions:
+              - macro: '{#TOOL}'
+                value: '{$ZABBIX.MCP.OTLP.TOOL.NAME.MATCHES}'
+              - macro: '{#TOOL}'
+                value: '{$ZABBIX.MCP.OTLP.TOOL.NAME.NOT_MATCHES}'
+                operator: NOT_MATCHES_REGEX
+          description: 'Discovers the tools that have been called since the MCP server started.'
+          item_prototypes:
+            - uuid: f18c668e7a274b50b77e1223e5aeb3f3
+              name: 'Tool [{#TOOL}]: Calls per minute'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.tool.calls.rate[{#TOOL}]'
+              value_type: FLOAT
+              units: '!cpm'
+              description: 'Calls of this tool, per minute.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.MetricName==''zabbix_mcp_tool_duration_seconds'' && @[''Attributes.tool'']=="{#TOOL}")].count.first()'
+                  error_handler: DISCARD_VALUE
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '60'
+              master_item:
+                key: zabbix.mcp.otlp.duration.get
+              tags:
+                - tag: component
+                  value: tool
+                - tag: tool
+                  value: '{#TOOL}'
+            - uuid: 1145f1902f0940758a8e7222daf31d3a
+              name: 'Tool [{#TOOL}]: Duration, 95th percentile'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.tool.duration.p95[{#TOOL}]'
+              value_type: FLOAT
+              units: s
+              description: '95 of 100 calls of this tool in the last {$ZABBIX.MCP.OTLP.TRACES.WINDOW} were faster than this. Taken from the traces; no value while nobody calls it, or when no traces are sent.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@[''SpanAttributes.gen_ai.tool.name'']=="{#TOOL}")].p95.first()'
+                  error_handler: DISCARD_VALUE
+                - type: MULTIPLIER
+                  parameters:
+                    - '1.0E-9'
+              master_item:
+                key: zabbix.mcp.otlp.traces.get
+              tags:
+                - tag: component
+                  value: tool
+                - tag: tool
+                  value: '{#TOOL}'
+            - uuid: 446256b650864a619465509f1993bad8
+              name: 'Tool [{#TOOL}]: Busy time per minute'
+              type: DEPENDENT
+              key: 'zabbix.mcp.otlp.tool.duration.rate[{#TOOL}]'
+              value_type: FLOAT
+              units: s
+              description: 'How many seconds the calls of this tool take per minute. The duration of one call is calculated from it.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.MetricName==''zabbix_mcp_tool_duration_seconds'' && @[''Attributes.tool'']=="{#TOOL}")].sum.first()'
+                  error_handler: DISCARD_VALUE
+                - type: CHANGE_PER_SECOND
+                - type: MULTIPLIER
+                  parameters:
+                    - '60'
+              master_item:
+                key: zabbix.mcp.otlp.duration.get
+              tags:
+                - tag: component
+                  value: tool
+                - tag: tool
+                  value: '{#TOOL}'
+            - uuid: 7c78afdcd9ec4b1ab422accb8bb1fa18
+              name: 'Tool [{#TOOL}]: Duration'
+              type: CALCULATED
+              key: 'zabbix.mcp.otlp.tool.duration[{#TOOL}]'
+              value_type: FLOAT
+              units: s
+              params: 'avg(//zabbix.mcp.otlp.tool.duration.rate[{#TOOL}],5m)/avg(//zabbix.mcp.otlp.tool.calls.rate[{#TOOL}],5m)'
+              description: 'How long a call of this tool took on average in the last 5 minutes. No value while nobody calls it.'
+              preprocessing:
+                - type: CHECK_NOT_SUPPORTED
+                  parameters:
+                    - '-1'
+              tags:
+                - tag: component
+                  value: tool
+                - tag: tool
+                  value: '{#TOOL}'
+              trigger_prototypes:
+                - uuid: d4260d6a5ed14ff093db92acf88b5b54
+                  expression: 'min(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.tool.duration[{#TOOL}],10m)>{$ZABBIX.MCP.OTLP.TOOL.DURATION.MAX.WARN:"{#TOOL}"}'
+                  name: 'Zabbix MCP: Tool [{#TOOL}]: Calls are slow'
+                  event_name: 'Zabbix MCP: Tool [{#TOOL}]: Calls are slow (over {$ZABBIX.MCP.OTLP.TOOL.DURATION.MAX.WARN:"{#TOOL}"}s for 10m)'
+                  opdata: 'Duration: {ITEM.LASTVALUE1}'
+                  priority: WARNING
+                  description: 'Calls of this tool take long. Usually the Zabbix API behind it is slow, or the calls ask for a lot of data. The limit can be set per tool with a context: {$ZABBIX.MCP.OTLP.TOOL.DURATION.MAX.WARN:"report_generate"}.'
+                  manual_close: 'YES'
+                  tags:
+                    - tag: scope
+                      value: performance
+          master_item:
+            key: zabbix.mcp.otlp.duration.get
+          lld_macro_paths:
+            - lld_macro: '{#TOOL}'
+              path: '$.[''Attributes.tool'']'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - '$[?(@.MetricName==''zabbix_mcp_tool_duration_seconds'')]'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '[]'
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1h
+      tags:
+        - tag: class
+          value: software
+        - tag: target
+          value: initmax
+        - tag: target
+          value: zabbix-mcp
+      macros:
+        - macro: '{$ZABBIX.MCP.OTLP.AUTH.REFUSED.MAX.WARN}'
+          value: '5'
+          description: 'The number of requests with a refused token per minute above which a warning is raised.'
+          config:
+            type: TEXT
+            priority: '14'
+            section_name: Thresholds
+            label: 'Requests with a refused token per minute'
+            description: 'Number of requests with a refused token per minute above which a warning is raised.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.OTLP.CALLS.FAILED.MIN.COUNT}'
+          value: '20'
+          description: 'The number of tool calls in 10 minutes below which failed calls do not raise a warning.'
+          config:
+            type: TEXT
+            priority: '11'
+            section_name: Thresholds
+            label: 'Tool calls needed before failures count'
+            description: 'Number of tool calls in 10 minutes below which failed calls do not raise a warning.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.OTLP.CALLS.FAILED.PCT.MAX.WARN}'
+          value: '50'
+          description: 'The share of failed tool calls, in percent, above which a warning is raised.'
+          config:
+            type: TEXT
+            priority: '10'
+            section_name: Thresholds
+            label: 'Failed tool calls, in %'
+            description: 'Share of failed tool calls, in percent, above which a warning is raised.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.OTLP.CLIENT.NAME.MATCHES}'
+          value: '.*'
+          description: 'Filter of discoverable MCP clients by the name of their token or OAuth client.'
+          config:
+            type: TEXT
+            priority: '20'
+            section_name: Filters
+            label: 'MCP clients to discover'
+            description: 'Filter of discoverable MCP clients by the name of their token or OAuth client.'
+        - macro: '{$ZABBIX.MCP.OTLP.CLIENT.NAME.NOT_MATCHES}'
+          value: CHANGE_IF_NEEDED
+          description: 'Filter to exclude discovered MCP clients by the name of their token or OAuth client.'
+          config:
+            type: TEXT
+            priority: '21'
+            section_name: Filters
+            label: 'MCP clients to leave out'
+            description: 'Filter to exclude discovered MCP clients by the name of their token or OAuth client.'
+        - macro: '{$ZABBIX.MCP.OTLP.INTERVAL}'
+          value: 1m
+          description: 'How often the telemetry is queried.'
+          config:
+            type: TEXT
+            priority: '30'
+            section_name: Other
+            label: 'Query interval'
+            description: 'How often the telemetry is queried.'
+            regex: '^[0-9]+[smhdw]?$'
+        - macro: '{$ZABBIX.MCP.OTLP.LOG.ERRORS.MAX.WARN}'
+          value: '5'
+          description: 'The number of error records in 10 minutes above which a warning is raised.'
+          config:
+            type: TEXT
+            priority: '15'
+            section_name: Thresholds
+            label: 'Error records in the log in 10 minutes'
+            description: 'Number of error records in 10 minutes above which a warning is raised.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.OTLP.SERVER.FAILED.PCT.MAX.WARN}'
+          value: '50'
+          description: 'The share of failed Zabbix API requests, in percent, above which a problem is raised.'
+          config:
+            type: TEXT
+            priority: '13'
+            section_name: Thresholds
+            label: 'Failed Zabbix API requests, in %'
+            description: 'Share of failed Zabbix API requests, in percent, above which a problem is raised.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.OTLP.SERVER.NAME.MATCHES}'
+          value: '.*'
+          description: 'Filter of discoverable Zabbix servers by their name in the MCP server configuration.'
+          config:
+            type: TEXT
+            priority: '24'
+            section_name: Filters
+            label: 'Zabbix servers to discover'
+            description: 'Filter of discoverable Zabbix servers by their name in the MCP server configuration.'
+        - macro: '{$ZABBIX.MCP.OTLP.SERVER.NAME.NOT_MATCHES}'
+          value: CHANGE_IF_NEEDED
+          description: 'Filter to exclude discovered Zabbix servers by their name in the MCP server configuration.'
+          config:
+            type: TEXT
+            priority: '25'
+            section_name: Filters
+            label: 'Zabbix servers to leave out'
+            description: 'Filter to exclude discovered Zabbix servers by their name in the MCP server configuration.'
+        - macro: '{$ZABBIX.MCP.OTLP.SERVICE.NAME}'
+          value: zabbix-mcp-server
+          description: 'The service name the MCP server sends (Settings - Telemetry - Service name). Give every MCP server its own when there are more of them.'
+          config:
+            type: TEXT
+            priority: '1'
+            label: 'Service name of the MCP server'
+            description: 'Service name the MCP server sends (Settings - Telemetry - Service name). Give every MCP server its own when there are more of them.'
+            required: 'YES'
+        - macro: '{$ZABBIX.MCP.OTLP.SETTING.NAME.MATCHES}'
+          value: '.*'
+          description: 'Filter of the MCP tokens, OAuth clients and Zabbix servers whose settings are discovered, by name.'
+          config:
+            type: TEXT
+            priority: '28'
+            section_name: Filters
+            label: 'Settings to discover, by owner'
+            description: 'Filter of the MCP tokens, OAuth clients and Zabbix servers whose settings are discovered, by name.'
+        - macro: '{$ZABBIX.MCP.OTLP.SETTING.NAME.NOT_MATCHES}'
+          value: CHANGE_IF_NEEDED
+          description: 'Filter to exclude MCP tokens, OAuth clients and Zabbix servers whose settings are not to be discovered, by name.'
+          config:
+            type: TEXT
+            priority: '29'
+            section_name: Filters
+            label: 'Settings to leave out, by owner'
+            description: 'Filter to exclude MCP tokens, OAuth clients and Zabbix servers whose settings are not to be discovered, by name.'
+        - macro: '{$ZABBIX.MCP.OTLP.TIME_SHIFT}'
+          value: 15s
+          description: 'How long to wait for data on its way. Raise it when the telemetry arrives late, for example through another collector.'
+          config:
+            type: TEXT
+            priority: '32'
+            section_name: Other
+            label: 'Wait for data on its way'
+            description: 'How long to wait for data on its way. Raise it when the telemetry arrives late, for example through another collector.'
+            regex: '^[0-9]+[smhdw]?$'
+        - macro: '{$ZABBIX.MCP.OTLP.TOKEN.EXPIRY.WARN}'
+          value: '14'
+          description: 'The number of days before an MCP token expires when a warning is raised.'
+          config:
+            type: TEXT
+            priority: '16'
+            section_name: Thresholds
+            label: 'Days before an MCP token expires'
+            description: 'Number of days before an MCP token expires when a warning is raised.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.OTLP.TOKEN.NAME.MATCHES}'
+          value: '.*'
+          description: 'Filter of discoverable MCP tokens by name.'
+          config:
+            type: TEXT
+            priority: '26'
+            section_name: Filters
+            label: 'MCP tokens to discover'
+            description: 'Filter of discoverable MCP tokens by name.'
+        - macro: '{$ZABBIX.MCP.OTLP.TOKEN.NAME.NOT_MATCHES}'
+          value: CHANGE_IF_NEEDED
+          description: 'Filter to exclude discovered MCP tokens by name.'
+          config:
+            type: TEXT
+            priority: '27'
+            section_name: Filters
+            label: 'MCP tokens to leave out'
+            description: 'Filter to exclude discovered MCP tokens by name.'
+        - macro: '{$ZABBIX.MCP.OTLP.TOOL.DURATION.MAX.WARN}'
+          value: '10'
+          description: 'The average duration of a tool call, in seconds, above which the tool is considered slow. Takes a context with the tool name.'
+          config:
+            type: TEXT
+            priority: '12'
+            section_name: Thresholds
+            label: 'Slow tool call, in seconds'
+            description: 'Average duration of a tool call, in seconds, above which the tool is considered slow. Takes a context with the tool name.'
+            regex: '^[0-9]+$'
+        - macro: '{$ZABBIX.MCP.OTLP.TOOL.DURATION.MAX.WARN:"report_generate"}'
+          value: '60'
+          description: 'The same for report_generate, which builds a PDF.'
+        - macro: '{$ZABBIX.MCP.OTLP.TOOL.NAME.MATCHES}'
+          value: '.*'
+          description: 'Filter of discoverable tools by name.'
+          config:
+            type: TEXT
+            priority: '22'
+            section_name: Filters
+            label: 'Tools to discover'
+            description: 'Filter of discoverable tools by name.'
+        - macro: '{$ZABBIX.MCP.OTLP.TOOL.NAME.NOT_MATCHES}'
+          value: CHANGE_IF_NEEDED
+          description: 'Filter to exclude discovered tools by name.'
+          config:
+            type: TEXT
+            priority: '23'
+            section_name: Filters
+            label: 'Tools to leave out'
+            description: 'Filter to exclude discovered tools by name.'
+        - macro: '{$ZABBIX.MCP.OTLP.TRACES.WINDOW}'
+          value: 5m
+          description: 'The period the 95th percentile of the tool call duration is taken from.'
+          config:
+            type: TEXT
+            priority: '33'
+            section_name: Other
+            label: 'Period of the 95th percentile'
+            description: 'Period the 95th percentile of the tool call duration is taken from.'
+            regex: '^[0-9]+[smhdw]?$'
+        - macro: '{$ZABBIX.MCP.OTLP.WINDOW}'
+          value: 3m
+          description: 'How far back the last sent value of a counter is looked for. Keep it at least twice the export interval of the MCP server, which is 1 minute.'
+          config:
+            type: TEXT
+            priority: '31'
+            section_name: Other
+            label: 'Look-back for the last value'
+            description: 'How far back the last sent value of a counter is looked for. Keep it at least twice the export interval of the MCP server, which is 1 minute.'
+            regex: '^[0-9]+[smhdw]?$'
+      dashboards:
+        - uuid: e26226076ab848019d2cfe7fcf7682b5
+          name: 'Zabbix MCP telemetry'
+          pages:
+            - name: Overview
+              widgets:
+                - type: tophosts
+                  name: 'Zabbix MCP'
+                  width: '72'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.data
+                      value: '2'
+                    - type: STRING
+                      name: columns.0.name
+                      value: Host
+                    - type: INTEGER
+                      name: columns.1.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.1.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.1.item
+                      value: 'Telemetry: Series received'
+                    - type: STRING
+                      name: columns.1.name
+                      value: Telemetry
+                    - type: INTEGER
+                      name: columns.2.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.2.display_value_as
+                      value: '1'
+                    - type: STRING
+                      name: columns.2.item
+                      value: Version
+                    - type: STRING
+                      name: columns.2.name
+                      value: Version
+                    - type: INTEGER
+                      name: columns.3.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.3.decimal_places
+                      value: '2'
+                    - type: STRING
+                      name: columns.3.item
+                      value: 'Tool calls per minute'
+                    - type: STRING
+                      name: columns.3.name
+                      value: 'Calls per minute'
+                    - type: INTEGER
+                      name: columns.4.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.4.decimal_places
+                      value: '1'
+                    - type: STRING
+                      name: columns.4.item
+                      value: 'Failed tool calls, in %'
+                    - type: STRING
+                      name: columns.4.name
+                      value: 'Failed calls, in %'
+                    - type: INTEGER
+                      name: columns.5.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.5.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.5.item
+                      value: 'Log: Errors'
+                    - type: STRING
+                      name: columns.5.name
+                      value: 'Errors in the log'
+                    - type: INTEGER
+                      name: columns.6.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.6.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.6.item
+                      value: 'Log: Warnings'
+                    - type: STRING
+                      name: columns.6.name
+                      value: 'Warnings in the log'
+                    - type: STRING
+                      name: columnsthresholds.1.color.0
+                      value: E45959
+                    - type: STRING
+                      name: columnsthresholds.1.color.1
+                      value: 00C48C
+                    - type: STRING
+                      name: columnsthresholds.1.threshold.0
+                      value: '0'
+                    - type: STRING
+                      name: columnsthresholds.1.threshold.1
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: ZMOAA
+                - type: item
+                  name: 'Tool calls per minute'
+                  'y': '2'
+                  width: '14'
+                  height: '3'
+                  fields:
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '1'
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'initMAX Zabbix MCP by OTLP'
+                        key: zabbix.mcp.otlp.calls.rate
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: 7499FF
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: svggraph
+                  name: 'Tool calls per client'
+                  'y': '5'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Client *: Calls per minute'
+                    - type: STRING
+                      name: lefty_min
+                      value: '0'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '6'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: ZMOAB
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: topitems
+                  name: 'Tools: Calls per minute'
+                  'y': '11'
+                  width: '18'
+                  height: '7'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.display
+                      value: '6'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Tool *: Calls per minute'
+                    - type: STRING
+                      name: columns.0.sparkline.color
+                      value: 7499FF
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.to
+                      value: now
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: problems
+                  name: Problems
+                  'y': '18'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: reference
+                      value: ZMOAD
+                    - type: INTEGER
+                      name: show_opdata
+                      value: '1'
+                - type: item
+                  name: 'Failed tool calls'
+                  x: '14'
+                  'y': '2'
+                  width: '14'
+                  height: '3'
+                  fields:
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '1'
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'initMAX Zabbix MCP by OTLP'
+                        key: zabbix.mcp.otlp.calls.failed.pct
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: E45959
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: topitems
+                  name: 'Tools: Duration, 95th percentile'
+                  x: '18'
+                  'y': '11'
+                  width: '18'
+                  height: '7'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.display
+                      value: '6'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Tool *: Duration, 95th percentile'
+                    - type: STRING
+                      name: columns.0.sparkline.color
+                      value: FFA059
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.to
+                      value: now
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: item
+                  name: 'Open sessions'
+                  x: '28'
+                  'y': '2'
+                  width: '14'
+                  height: '3'
+                  fields:
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '0'
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'initMAX Zabbix MCP by OTLP'
+                        key: zabbix.mcp.otlp.sessions
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: 00C48C
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: svggraph
+                  name: 'Requests per Zabbix server'
+                  x: '36'
+                  'y': '5'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: ds.0.items.0
+                      value: 'Zabbix server *: API requests per minute'
+                    - type: STRING
+                      name: ds.1.color
+                      value: E45959
+                    - type: STRING
+                      name: ds.1.items.0
+                      value: 'Zabbix server *: Failed API requests per minute'
+                    - type: STRING
+                      name: lefty_min
+                      value: '0'
+                    - type: INTEGER
+                      name: legend_lines
+                      value: '6'
+                    - type: INTEGER
+                      name: legend_lines_mode
+                      value: '1'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: ZMOAC
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                - type: topitems
+                  name: 'Clients: Failed calls per minute'
+                  x: '36'
+                  'y': '11'
+                  width: '18'
+                  height: '7'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.display
+                      value: '6'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Client *: Failed calls per minute'
+                    - type: STRING
+                      name: columns.0.sparkline.color
+                      value: E45959
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: columns.0.sparkline.time_period.to
+                      value: now
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: itemhistory
+                  name: 'Last errors in the log'
+                  x: '36'
+                  'y': '18'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: ITEM
+                      name: columns.0.itemid
+                      value:
+                        host: 'initMAX Zabbix MCP by OTLP'
+                        key: zabbix.mcp.otlp.logs.last_error
+                    - type: STRING
+                      name: columns.0.name
+                      value: Error
+                    - type: STRING
+                      name: reference
+                      value: ZMOAE
+                    - type: INTEGER
+                      name: show_timestamp
+                      value: '1'
+                - type: item
+                  name: 'Refused tokens per minute'
+                  x: '42'
+                  'y': '2'
+                  width: '15'
+                  height: '3'
+                  fields:
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '1'
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'initMAX Zabbix MCP by OTLP'
+                        key: zabbix.mcp.otlp.auth.refused.rate
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: FFA059
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+                - type: topitems
+                  name: 'MCP tokens: Expires on'
+                  x: '54'
+                  'y': '11'
+                  width: '18'
+                  height: '7'
+                  fields:
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'MCP token *: Expires on'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: item
+                  name: 'Over the rate limit per minute'
+                  x: '57'
+                  'y': '2'
+                  width: '15'
+                  height: '3'
+                  fields:
+                    - type: INTEGER
+                      name: decimal_places
+                      value: '1'
+                    - type: ITEM
+                      name: itemid.0
+                      value:
+                        host: 'initMAX Zabbix MCP by OTLP'
+                        key: zabbix.mcp.otlp.rate_limited.rate
+                    - type: INTEGER
+                      name: show.0
+                      value: '2'
+                    - type: INTEGER
+                      name: show.1
+                      value: '5'
+                    - type: STRING
+                      name: sparkline.color
+                      value: FFA059
+                    - type: STRING
+                      name: sparkline.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: sparkline.time_period.to
+                      value: now
+            - name: Settings
+              widgets:
+                - type: topitems
+                  name: 'MCP server'
+                  width: '24'
+                  height: '16'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Setting [server: *'
+                    - type: STRING
+                      name: columns.0.thresholds.0.color
+                      value: C0C8D0
+                    - type: STRING
+                      name: columns.0.thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.1.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.0.thresholds.1.threshold
+                      value: '1'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: 'Limits and lifetimes'
+                  'y': '16'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.decimal_places
+                      value: '2'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Setting value [server: *'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: 'MCP tokens'
+                  x: '24'
+                  width: '24'
+                  height: '16'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Setting [token: *'
+                    - type: STRING
+                      name: columns.0.thresholds.0.color
+                      value: C0C8D0
+                    - type: STRING
+                      name: columns.0.thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.1.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.0.thresholds.1.threshold
+                      value: '1'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: Choices
+                  x: '36'
+                  'y': '16'
+                  width: '36'
+                  height: '8'
+                  fields:
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Setting choice [server: *'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: 'Telemetry delivery'
+                  x: '48'
+                  width: '24'
+                  height: '4'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Telemetry *: Delivery'
+                    - type: STRING
+                      name: columns.0.thresholds.0.color
+                      value: E45959
+                    - type: STRING
+                      name: columns.0.thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.1.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.0.thresholds.1.threshold
+                      value: '1'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: 'Telemetry sent over'
+                  x: '48'
+                  'y': '4'
+                  width: '24'
+                  height: '4'
+                  fields:
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Telemetry *: Sent over'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: 'Zabbix servers'
+                  x: '48'
+                  'y': '8'
+                  width: '24'
+                  height: '4'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Setting [zabbix: *'
+                    - type: STRING
+                      name: columns.0.thresholds.0.color
+                      value: C0C8D0
+                    - type: STRING
+                      name: columns.0.thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.1.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.0.thresholds.1.threshold
+                      value: '1'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+                - type: topitems
+                  name: 'OAuth clients'
+                  x: '48'
+                  'y': '12'
+                  width: '24'
+                  height: '4'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.items.0
+                      value: 'Setting [oauth: *'
+                    - type: STRING
+                      name: columns.0.thresholds.0.color
+                      value: C0C8D0
+                    - type: STRING
+                      name: columns.0.thresholds.0.threshold
+                      value: '0'
+                    - type: STRING
+                      name: columns.0.thresholds.1.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.0.thresholds.1.threshold
+                      value: '1'
+                    - type: INTEGER
+                      name: item_ordering_limit
+                      value: '100'
+                    - type: INTEGER
+                      name: item_ordering_order_by
+                      value: '2'
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: INTEGER
+                      name: show_column_header
+                      value: '0'
+      valuemaps:
+        - uuid: 4379b824861c4345b6cd841368b59ceb
+          name: 'Service state'
+          mappings:
+            - value: '0'
+              newvalue: Down
+            - value: '1'
+              newvalue: Up
+        - uuid: fb18f7579a3e4932b1947f7c6819d4a1
+          name: 'Setting state'
+          mappings:
+            - value: '0'
+              newvalue: Disabled
+            - value: '1'
+              newvalue: Enabled
+  triggers:
+    - uuid: 337852a77d904f3ab23a40f415449468
+      expression: 'min(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.calls.failed.pct,10m)>{$ZABBIX.MCP.OTLP.CALLS.FAILED.PCT.MAX.WARN} and avg(/initMAX Zabbix MCP by OTLP/zabbix.mcp.otlp.calls.rate,10m)*10>={$ZABBIX.MCP.OTLP.CALLS.FAILED.MIN.COUNT}'
+      name: 'Zabbix MCP: Too many tool calls fail'
+      event_name: 'Zabbix MCP: Too many tool calls fail (over {$ZABBIX.MCP.OTLP.CALLS.FAILED.PCT.MAX.WARN}% for 10m)'
+      opdata: 'Failed: {ITEM.LASTVALUE1}'
+      priority: WARNING
+      description: 'More tool calls than expected end with an error. The items "Client [*]: Failed calls per minute" say whose, and the log of the MCP server says why. Few calls in all do not raise it: see {$ZABBIX.MCP.OTLP.CALLS.FAILED.MIN.COUNT}.'
+      tags:
+        - tag: scope
+          value: performance

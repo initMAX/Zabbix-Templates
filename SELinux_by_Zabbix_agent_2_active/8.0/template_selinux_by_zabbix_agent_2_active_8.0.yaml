@@ -1,0 +1,842 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+    - uuid: 612cd71d525444e8a35d3ec35f6272ee
+      name: Templates/initMAX
+  templates:
+    - uuid: 2a4fa952ca914af9b43756a71667682e
+      template: 'SELinux by Zabbix agent 2 active'
+      name: 'SELinux by Zabbix agent 2 active'
+      description: |
+        Monitors SELinux on a Linux host: the running and the boot mode, the policy, auditd and the service that copies
+        the AVC denials to /var/log/selinux_denials.log, and every AVC denial with the process, the permission, the object and the
+        source and target type, blocked or only logged in permissive mode.
+        
+        Installation details can be found in our initMAX WIKI:
+        EN https://www.initmax.com/wiki/selinux-integration-with-zabbix-and-other-tools
+        CZ https://www.initmax.cz/wiki/selinux-integrace-se-zabbixem-a-dalsimi-nastroji
+        
+        More of our templates can be found on
+        https://git.initmax.cz/initMAX-Public/zabbix-templates
+        
+        Developed by initMAX s.r.o.
+        https://www.initmax.com
+      vendor:
+        name: 'initMAX s.r.o.'
+        version: 8.0-3
+      groups:
+        - name: Templates/initMAX
+      items:
+        - uuid: 00b5151b02344391a7abcdcfbe8ac0af
+          name: 'AVC denials: Total'
+          type: ZABBIX_ACTIVE
+          key: 'log.count[/var/log/selinux_denials.log,"avc:\s+denied",,,skip]'
+          description: 'AVC denials written to the denials log since the previous check, once a minute: kernel denials (type=AVC) and denials of userspace object managers such as systemd and D-Bus (type=USER_AVC), blocked and permissive.'
+          tags:
+            - tag: component
+              value: avc
+            - tag: source
+              value: selinux
+        - uuid: b8838223bb0946f58bc0d46c07aecce9
+          name: 'AVC denials: Blocked'
+          type: ZABBIX_ACTIVE
+          key: 'log.count[/var/log/selinux_denials.log,"avc:\s+denied.*\spermissive=0",,,skip]'
+          description: 'AVC denials with permissive=0 since the previous check, once a minute: accesses the policy actually blocked.'
+          tags:
+            - tag: component
+              value: avc
+            - tag: source
+              value: selinux
+        - uuid: 458060f5e15745b7a464a6721bb9288f
+          name: 'AVC denials: Permissive'
+          type: ZABBIX_ACTIVE
+          key: 'log.count[/var/log/selinux_denials.log,"avc:\s+denied.*\spermissive=1",,,skip]'
+          description: 'AVC denials with permissive=1 since the previous check, once a minute: accesses that were only logged, because the host or the source domain runs permissive. They are blocked once it runs enforcing.'
+          tags:
+            - tag: component
+              value: avc
+            - tag: source
+              value: selinux
+        - uuid: eac19da77e9b444bb0ad6406132cf500
+          name: 'AVC denials: Records'
+          type: ZABBIX_ACTIVE
+          key: 'log[/var/log/selinux_denials.log,"type=AVC msg=audit\([0-9.]+:[0-9]+\): avc:\s+denied\s+\{\s*([^}]*[^} ])\s*\}\s+for\s+pid=([0-9]+)\s+comm=\"?([^\" ]*)\"?(?:.*?\s(?:name|path|dest)=\"?([^\" ]*)\"?)?.*\sscontext=([^ ]+)\s+tcontext=([^ ]+)\s+tclass=([^ ]+)\s+permissive=([01])",,,skip,"Comm: \3 | PID: \2 | Permission: \1 | Object: \4 | Class: \7 | SContext: \5 | TContext: \6 | Permissive: \8"]'
+          delay: 1s
+          history: 7d
+          value_type: LOG
+          description: 'Every kernel AVC denial, one value per record: process (comm), PID, permission, object (name, path or destination port when the record has one), class, source and target context, and whether it was blocked (Permissive: 0) or only logged (Permissive: 1).'
+          tags:
+            - tag: component
+              value: avc
+            - tag: source
+              value: selinux
+          triggers:
+            - uuid: 9cd847e6cd2d4642958e21cd22492169
+              expression: 'find(/SELinux by Zabbix agent 2 active/log[/var/log/selinux_denials.log,"type=AVC msg=audit\([0-9.]+:[0-9]+\): avc:\s+denied\s+\{\s*([^}]*[^} ])\s*\}\s+for\s+pid=([0-9]+)\s+comm=\"?([^\" ]*)\"?(?:.*?\s(?:name|path|dest)=\"?([^\" ]*)\"?)?.*\sscontext=([^ ]+)\s+tcontext=([^ ]+)\s+tclass=([^ ]+)\s+permissive=([01])",,,skip,"Comm: \3 | PID: \2 | Permission: \1 | Object: \4 | Class: \7 | SContext: \5 | TContext: \6 | Permissive: \8"],,"like","Permissive: 0")=1 and count(/SELinux by Zabbix agent 2 active/log[/var/log/selinux_denials.log,"type=AVC msg=audit\([0-9.]+:[0-9]+\): avc:\s+denied\s+\{\s*([^}]*[^} ])\s*\}\s+for\s+pid=([0-9]+)\s+comm=\"?([^\" ]*)\"?(?:.*?\s(?:name|path|dest)=\"?([^\" ]*)\"?)?.*\sscontext=([^ ]+)\s+tcontext=([^ ]+)\s+tclass=([^ ]+)\s+permissive=([01])",,,skip,"Comm: \3 | PID: \2 | Permission: \1 | Object: \4 | Class: \7 | SContext: \5 | TContext: \6 | Permissive: \8"],{$TRIGGER.CLOSE.TIME})>0'
+              recovery_mode: RECOVERY_EXPRESSION
+              recovery_expression: 'nodata(/SELinux by Zabbix agent 2 active/log[/var/log/selinux_denials.log,"type=AVC msg=audit\([0-9.]+:[0-9]+\): avc:\s+denied\s+\{\s*([^}]*[^} ])\s*\}\s+for\s+pid=([0-9]+)\s+comm=\"?([^\" ]*)\"?(?:.*?\s(?:name|path|dest)=\"?([^\" ]*)\"?)?.*\sscontext=([^ ]+)\s+tcontext=([^ ]+)\s+tclass=([^ ]+)\s+permissive=([01])",,,skip,"Comm: \3 | PID: \2 | Permission: \1 | Object: \4 | Class: \7 | SContext: \5 | TContext: \6 | Permissive: \8"],{$TRIGGER.CLOSE.TIME})=1'
+              name: 'SELinux: Access denied by the policy'
+              event_name: 'SELinux: {{ITEM.VALUE}.regsub("Comm: (\S*)", "\1")} denied {{ITEM.VALUE}.regsub("Permission: ([^|]*[^| ])", "\1")} on {{ITEM.VALUE}.regsub("Class: (\S*)", "\1")} {{ITEM.VALUE}.regsub("Object: (\S*)", "\1")} ({{ITEM.VALUE}.regsub("SContext: [^:]*:[^:]*:([^:]*)", "\1")} → {{ITEM.VALUE}.regsub("TContext: [^:]*:[^:]*:([^:]*)", "\1")})'
+              priority: WARNING
+              description: |
+                The SELinux policy blocked an access of the process. Investigate on the host:
+                  ausearch -m AVC -ts recent -c <process> | audit2why
+                A wrong file label is fixed with restorecon, a feature that is off with a boolean (getsebool -a), a rule that is really missing with a local module built by audit2allow. The problem closes after {$TRIGGER.CLOSE.TIME} without another denial.
+              manual_close: 'YES'
+              type: MULTIPLE
+              tags:
+                - tag: class
+                  value: '{{ITEM.VALUE}.regsub("Class: (\S*)", "\1")}'
+                - tag: comm
+                  value: '{{ITEM.VALUE}.regsub("Comm: (\S*)", "\1")}'
+                - tag: domain
+                  value: '{{ITEM.VALUE}.regsub("SContext: [^:]*:[^:]*:([^:]*)", "\1")}'
+                - tag: pid
+                  value: '{{ITEM.VALUE}.regsub("PID: ([0-9]+)", "\1")}'
+                - tag: scope
+                  value: security
+                - tag: source
+                  value: selinux
+            - uuid: 3d45e3a07bec4f35ac6140734ec67bf3
+              expression: 'find(/SELinux by Zabbix agent 2 active/log[/var/log/selinux_denials.log,"type=AVC msg=audit\([0-9.]+:[0-9]+\): avc:\s+denied\s+\{\s*([^}]*[^} ])\s*\}\s+for\s+pid=([0-9]+)\s+comm=\"?([^\" ]*)\"?(?:.*?\s(?:name|path|dest)=\"?([^\" ]*)\"?)?.*\sscontext=([^ ]+)\s+tcontext=([^ ]+)\s+tclass=([^ ]+)\s+permissive=([01])",,,skip,"Comm: \3 | PID: \2 | Permission: \1 | Object: \4 | Class: \7 | SContext: \5 | TContext: \6 | Permissive: \8"],,"like","Permissive: 1")=1 and count(/SELinux by Zabbix agent 2 active/log[/var/log/selinux_denials.log,"type=AVC msg=audit\([0-9.]+:[0-9]+\): avc:\s+denied\s+\{\s*([^}]*[^} ])\s*\}\s+for\s+pid=([0-9]+)\s+comm=\"?([^\" ]*)\"?(?:.*?\s(?:name|path|dest)=\"?([^\" ]*)\"?)?.*\sscontext=([^ ]+)\s+tcontext=([^ ]+)\s+tclass=([^ ]+)\s+permissive=([01])",,,skip,"Comm: \3 | PID: \2 | Permission: \1 | Object: \4 | Class: \7 | SContext: \5 | TContext: \6 | Permissive: \8"],{$TRIGGER.CLOSE.TIME})>0'
+              recovery_mode: RECOVERY_EXPRESSION
+              recovery_expression: 'nodata(/SELinux by Zabbix agent 2 active/log[/var/log/selinux_denials.log,"type=AVC msg=audit\([0-9.]+:[0-9]+\): avc:\s+denied\s+\{\s*([^}]*[^} ])\s*\}\s+for\s+pid=([0-9]+)\s+comm=\"?([^\" ]*)\"?(?:.*?\s(?:name|path|dest)=\"?([^\" ]*)\"?)?.*\sscontext=([^ ]+)\s+tcontext=([^ ]+)\s+tclass=([^ ]+)\s+permissive=([01])",,,skip,"Comm: \3 | PID: \2 | Permission: \1 | Object: \4 | Class: \7 | SContext: \5 | TContext: \6 | Permissive: \8"],{$TRIGGER.CLOSE.TIME})=1'
+              name: 'SELinux: Access would be denied (permissive)'
+              event_name: 'SELinux: {{ITEM.VALUE}.regsub("Comm: (\S*)", "\1")} would be denied {{ITEM.VALUE}.regsub("Permission: ([^|]*[^| ])", "\1")} on {{ITEM.VALUE}.regsub("Class: (\S*)", "\1")} {{ITEM.VALUE}.regsub("Object: (\S*)", "\1")} ({{ITEM.VALUE}.regsub("SContext: [^:]*:[^:]*:([^:]*)", "\1")} → {{ITEM.VALUE}.regsub("TContext: [^:]*:[^:]*:([^:]*)", "\1")}), permissive'
+              priority: INFO
+              description: |
+                The access was logged but not blocked, because the host or the source domain runs permissive. The same access is blocked once it runs enforcing, so fix it before switching. Investigate as for a blocked access. The problem closes after {$TRIGGER.CLOSE.TIME} without another denial.
+              manual_close: 'YES'
+              type: MULTIPLE
+              tags:
+                - tag: class
+                  value: '{{ITEM.VALUE}.regsub("Class: (\S*)", "\1")}'
+                - tag: comm
+                  value: '{{ITEM.VALUE}.regsub("Comm: (\S*)", "\1")}'
+                - tag: domain
+                  value: '{{ITEM.VALUE}.regsub("SContext: [^:]*:[^:]*:([^:]*)", "\1")}'
+                - tag: pid
+                  value: '{{ITEM.VALUE}.regsub("PID: ([0-9]+)", "\1")}'
+                - tag: scope
+                  value: security
+                - tag: source
+                  value: selinux
+        - uuid: eb95b57964914dadbef74e1854960fa2
+          name: 'Last AVC denial: Access'
+          type: DEPENDENT
+          key: selinux.avc.access
+          history: 7d
+          value_type: CHAR
+          description: 'Permission, class and object of the last AVC denial, for example "write on file index.html".'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var f = {};
+                  value.split(' | ').forEach(function (part) {
+                      var i = part.indexOf(': ');
+                      if (i > 0) {
+                          f[part.substring(0, i)] = part.substring(i + 2);
+                      }
+                  });
+                  return f.Permission + ' on ' + f.Class + (f.Object ? ' ' + f.Object : '');
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: 'log[/var/log/selinux_denials.log,"type=AVC msg=audit\([0-9.]+:[0-9]+\): avc:\s+denied\s+\{\s*([^}]*[^} ])\s*\}\s+for\s+pid=([0-9]+)\s+comm=\"?([^\" ]*)\"?(?:.*?\s(?:name|path|dest)=\"?([^\" ]*)\"?)?.*\sscontext=([^ ]+)\s+tcontext=([^ ]+)\s+tclass=([^ ]+)\s+permissive=([01])",,,skip,"Comm: \3 | PID: \2 | Permission: \1 | Object: \4 | Class: \7 | SContext: \5 | TContext: \6 | Permissive: \8"]'
+          tags:
+            - tag: component
+              value: avc
+            - tag: source
+              value: selinux
+        - uuid: c2c4b2bdcc014ed0998a0bf6e6540aee
+          name: 'Last AVC denial: Process'
+          type: DEPENDENT
+          key: selinux.avc.process
+          history: 7d
+          value_type: CHAR
+          description: 'Process name (comm) and PID of the last AVC denial.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var f = {};
+                  value.split(' | ').forEach(function (part) {
+                      var i = part.indexOf(': ');
+                      if (i > 0) {
+                          f[part.substring(0, i)] = part.substring(i + 2);
+                      }
+                  });
+                  return f.Comm + ' (pid ' + f.PID + ')';
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: 'log[/var/log/selinux_denials.log,"type=AVC msg=audit\([0-9.]+:[0-9]+\): avc:\s+denied\s+\{\s*([^}]*[^} ])\s*\}\s+for\s+pid=([0-9]+)\s+comm=\"?([^\" ]*)\"?(?:.*?\s(?:name|path|dest)=\"?([^\" ]*)\"?)?.*\sscontext=([^ ]+)\s+tcontext=([^ ]+)\s+tclass=([^ ]+)\s+permissive=([01])",,,skip,"Comm: \3 | PID: \2 | Permission: \1 | Object: \4 | Class: \7 | SContext: \5 | TContext: \6 | Permissive: \8"]'
+          tags:
+            - tag: component
+              value: avc
+            - tag: source
+              value: selinux
+        - uuid: c967fb6a86cd4dc98f228eb855c8537c
+          name: 'Last AVC denial: Result'
+          type: DEPENDENT
+          key: selinux.avc.result
+          history: 7d
+          value_type: CHAR
+          description: 'blocked when the policy blocked the access, permissive when it was only logged.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  return value.indexOf('Permissive: 1') >= 0 ? 'permissive' : 'blocked';
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: 'log[/var/log/selinux_denials.log,"type=AVC msg=audit\([0-9.]+:[0-9]+\): avc:\s+denied\s+\{\s*([^}]*[^} ])\s*\}\s+for\s+pid=([0-9]+)\s+comm=\"?([^\" ]*)\"?(?:.*?\s(?:name|path|dest)=\"?([^\" ]*)\"?)?.*\sscontext=([^ ]+)\s+tcontext=([^ ]+)\s+tclass=([^ ]+)\s+permissive=([01])",,,skip,"Comm: \3 | PID: \2 | Permission: \1 | Object: \4 | Class: \7 | SContext: \5 | TContext: \6 | Permissive: \8"]'
+          tags:
+            - tag: component
+              value: avc
+            - tag: source
+              value: selinux
+        - uuid: 502eea8d692743dea2c74266614dddec
+          name: 'Last AVC denial: Types'
+          type: DEPENDENT
+          key: selinux.avc.types
+          history: 7d
+          value_type: CHAR
+          description: 'Source and target type of the last AVC denial, for example "httpd_t → user_home_t".'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var f = {};
+                  value.split(' | ').forEach(function (part) {
+                      var i = part.indexOf(': ');
+                      if (i > 0) {
+                          f[part.substring(0, i)] = part.substring(i + 2);
+                      }
+                  });
+                  function type(context) {
+                      var parts = (context || '').split(':');
+                      return parts.length > 2 ? parts[2] : context;
+                  }
+                  return type(f.SContext) + ' → ' + type(f.TContext);
+              error_handler: DISCARD_VALUE
+          master_item:
+            key: 'log[/var/log/selinux_denials.log,"type=AVC msg=audit\([0-9.]+:[0-9]+\): avc:\s+denied\s+\{\s*([^}]*[^} ])\s*\}\s+for\s+pid=([0-9]+)\s+comm=\"?([^\" ]*)\"?(?:.*?\s(?:name|path|dest)=\"?([^\" ]*)\"?)?.*\sscontext=([^ ]+)\s+tcontext=([^ ]+)\s+tclass=([^ ]+)\s+permissive=([01])",,,skip,"Comm: \3 | PID: \2 | Permission: \1 | Object: \4 | Class: \7 | SContext: \5 | TContext: \6 | Permissive: \8"]'
+          tags:
+            - tag: component
+              value: avc
+            - tag: source
+              value: selinux
+        - uuid: 1986d2a8e42948aea0717eabfeda4fa0
+          name: 'SELinux mode'
+          type: DEPENDENT
+          key: selinux.mode
+          value_type: CHAR
+          description: 'The running SELinux mode: enforcing, permissive or disabled.'
+          preprocessing:
+            - type: JAVASCRIPT
+              parameters:
+                - |
+                  var modes = {'1': 'enforcing', '0': 'permissive', '2': 'disabled'};
+                  return modes[value.trim()] || value;
+          master_item:
+            key: 'vfs.file.contents[/sys/fs/selinux/enforce]'
+          tags:
+            - tag: component
+              value: selinux
+            - tag: source
+              value: selinux
+          triggers:
+            - uuid: be986d6fb3264ab1bad1f4e06f590492
+              expression: 'find(/SELinux by Zabbix agent 2 active/selinux.mode,,"regexp","^({$SELINUX.MODE.MATCHES})$")=0'
+              name: 'SELinux: Mode is not {$SELINUX.MODE.MATCHES}'
+              event_name: 'SELinux: Mode is {ITEM.VALUE}, expected {$SELINUX.MODE.MATCHES}'
+              priority: HIGH
+              description: 'The running mode does not match {$SELINUX.MODE.MATCHES}. Set the macro on the host to the mode it should run in, for example permissive or enforcing|permissive, or to .* to switch the check off.'
+              tags:
+                - tag: category
+                  value: security
+                - tag: mode
+                  value: runtime
+                - tag: scope
+                  value: security
+                - tag: source
+                  value: selinux
+        - uuid: b4c86931b5ba43e090ce3687a9f5f2b4
+          name: 'auditd: State'
+          type: ZABBIX_ACTIVE
+          key: 'systemd.unit.info[auditd.service]'
+          value_type: CHAR
+          description: 'The systemd state of auditd.service: active, inactive, failed, activating or deactivating. Without auditd no AVC denial reaches the denials log.'
+          tags:
+            - tag: component
+              value: auditd
+            - tag: source
+              value: auditd
+          triggers:
+            - uuid: 84e15ac7fb154384b8ae3063cf89ec30
+              expression: 'last(/SELinux by Zabbix agent 2 active/systemd.unit.info[auditd.service])<>"active"'
+              name: 'SELinux: auditd is not running'
+              event_name: 'SELinux: auditd is not running (state: {ITEM.VALUE})'
+              priority: HIGH
+              description: 'auditd writes the AVC denials; while it is not active, no denial reaches the denials log and the denial items stay silent.'
+              tags:
+                - tag: category
+                  value: security
+                - tag: scope
+                  value: security
+                - tag: service
+                  value: systemd
+                - tag: source
+                  value: auditd
+        - uuid: b9e95c0b8ed54fc0a30d49c49a5dee91
+          name: 'Denials logger: State'
+          type: ZABBIX_ACTIVE
+          key: 'systemd.unit.info[{$SELINUX.LOGGER.SERVICE}]'
+          value_type: CHAR
+          description: 'The systemd state of the service that copies the AVC denials from the audit log to the denials log ({$SELINUX.LOGGER.SERVICE}).'
+          tags:
+            - tag: component
+              value: avc
+            - tag: source
+              value: selinux
+          triggers:
+            - uuid: b099e83bec7b43f98f553cdc3c5dc087
+              expression: 'last(/SELinux by Zabbix agent 2 active/systemd.unit.info[{$SELINUX.LOGGER.SERVICE}])<>"active"'
+              name: 'SELinux: Denials logger is not running'
+              event_name: 'SELinux: Denials logger {$SELINUX.LOGGER.SERVICE} is not running (state: {ITEM.VALUE})'
+              priority: WARNING
+              description: |
+                No new AVC denial reaches /var/log/selinux_denials.log while the service is not active, so the denial items stay silent even when the policy blocks something.
+                A host whose service has another name needs it in {$SELINUX.LOGGER.SERVICE}.
+              tags:
+                - tag: scope
+                  value: availability
+                - tag: source
+                  value: selinux
+        - uuid: 25676c1f11bb438ba6cbaadb5435cd51
+          name: 'SELinux mode, numeric'
+          type: ZABBIX_ACTIVE
+          key: 'vfs.file.contents[/sys/fs/selinux/enforce]'
+          description: '1 = enforcing, 0 = permissive, 2 = disabled: SELinux is off and /sys/fs/selinux/enforce does not exist.'
+          valuemap:
+            name: 'SELinux status'
+          preprocessing:
+            - type: CHECK_NOT_SUPPORTED
+              parameters:
+                - '0'
+                - '[Nn]o such file'
+              error_handler: CUSTOM_VALUE
+              error_handler_params: '2'
+          tags:
+            - tag: component
+              value: selinux
+            - tag: source
+              value: selinux
+          triggers:
+            - uuid: b7e8af7bed07423498432b16e8f98cb7
+              expression: 'nodata(/SELinux by Zabbix agent 2 active/vfs.file.contents[/sys/fs/selinux/enforce],30m)=1'
+              name: 'SELinux: Failed to read the SELinux mode (or no data for 30m)'
+              priority: WARNING
+              description: |
+                The agent has sent no SELinux mode for 30 minutes. Usual causes: the agent stopped, its active checks are not configured (ServerActive, Hostname), or the host name in Zabbix differs from Hostname of the agent.
+              tags:
+                - tag: scope
+                  value: availability
+        - uuid: d852258e95404a47b5c4579c42f1a103
+          name: 'SELinux boot mode'
+          type: ZABBIX_ACTIVE
+          key: 'vfs.file.regexp[/etc/selinux/config,^SELINUX=(\w+),,,,\1]'
+          delay: 1h
+          value_type: CHAR
+          description: 'SELINUX= in /etc/selinux/config: the mode the host comes up in after a reboot.'
+          tags:
+            - tag: component
+              value: selinux
+            - tag: source
+              value: selinux-config
+          triggers:
+            - uuid: 237583a3c4fa4aacba6371c0d702d84d
+              expression: 'find(/SELinux by Zabbix agent 2 active/vfs.file.regexp[/etc/selinux/config,^SELINUX=(\w+),,,,\1],,"regexp","^({$SELINUX.MODE.MATCHES})$")=0'
+              name: 'SELinux: Boot mode is not {$SELINUX.MODE.MATCHES}'
+              event_name: 'SELinux: Boot mode is {ITEM.VALUE}, expected {$SELINUX.MODE.MATCHES}'
+              priority: HIGH
+              description: 'SELINUX= in /etc/selinux/config does not match {$SELINUX.MODE.MATCHES}, so the host comes up in another mode after a reboot. Set the macro on the host to the mode it should boot in, or to .* to switch the check off.'
+              tags:
+                - tag: category
+                  value: configuration
+                - tag: mode
+                  value: config
+                - tag: scope
+                  value: security
+                - tag: source
+                  value: selinux
+        - uuid: 0febad11d9a14f14bab289ceec85b7ae
+          name: 'SELinux policy'
+          type: ZABBIX_ACTIVE
+          key: 'vfs.file.regexp[/etc/selinux/config,^SELINUXTYPE=(\w+),,,,\1]'
+          delay: 1h
+          value_type: CHAR
+          description: 'SELINUXTYPE= in /etc/selinux/config: the loaded policy, usually targeted, sometimes mls or minimum.'
+          tags:
+            - tag: component
+              value: selinux
+            - tag: source
+              value: selinux-config
+      tags:
+        - tag: class
+          value: os
+        - tag: target
+          value: selinux
+      macros:
+        - macro: '{$SELINUX.LOGGER.SERVICE}'
+          value: selinux_denials_logger.service
+          description: 'systemd unit that copies the AVC denials from the audit log to /var/log/selinux_denials.log, as the logger shipped with this template installs it.'
+        - macro: '{$SELINUX.MODE.MATCHES}'
+          value: enforcing
+          description: 'Regular expression of the SELinux modes that are fine on this host, matched against the running and the boot mode: enforcing, permissive or disabled. Example: permissive, or enforcing|permissive. Set .* to switch both mode checks off.'
+        - macro: '{$TRIGGER.CLOSE.TIME}'
+          value: 30m
+          description: 'Time without another AVC denial after which a denial problem closes.'
+      dashboards:
+        - uuid: bc54b2422ca545e8baa8b621c6e0c4b7
+          name: SELinux
+          pages:
+            - name: Overview
+              widgets:
+                - type: tophosts
+                  name: Status
+                  width: '72'
+                  fields:
+                    - type: INTEGER
+                      name: columns.0.data
+                      value: '2'
+                    - type: STRING
+                      name: columns.0.name
+                      value: Host
+                    - type: INTEGER
+                      name: columns.1.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.1.display_value_as
+                      value: '1'
+                    - type: STRING
+                      name: columns.1.highlights.0.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.1.highlights.0.pattern
+                      value: '^enforcing$'
+                    - type: STRING
+                      name: columns.1.highlights.1.color
+                      value: FFBF59
+                    - type: STRING
+                      name: columns.1.highlights.1.pattern
+                      value: '^permissive$'
+                    - type: STRING
+                      name: columns.1.highlights.2.color
+                      value: E45959
+                    - type: STRING
+                      name: columns.1.highlights.2.pattern
+                      value: '^disabled$'
+                    - type: STRING
+                      name: columns.1.item
+                      value: 'SELinux mode'
+                    - type: STRING
+                      name: columns.1.name
+                      value: Mode
+                    - type: INTEGER
+                      name: columns.2.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.2.display_value_as
+                      value: '1'
+                    - type: STRING
+                      name: columns.2.highlights.0.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.2.highlights.0.pattern
+                      value: '^enforcing$'
+                    - type: STRING
+                      name: columns.2.highlights.1.color
+                      value: FFBF59
+                    - type: STRING
+                      name: columns.2.highlights.1.pattern
+                      value: '^permissive$'
+                    - type: STRING
+                      name: columns.2.highlights.2.color
+                      value: E45959
+                    - type: STRING
+                      name: columns.2.highlights.2.pattern
+                      value: '^disabled$'
+                    - type: STRING
+                      name: columns.2.item
+                      value: 'SELinux boot mode'
+                    - type: STRING
+                      name: columns.2.name
+                      value: 'Boot mode'
+                    - type: INTEGER
+                      name: columns.3.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.3.display_value_as
+                      value: '1'
+                    - type: STRING
+                      name: columns.3.item
+                      value: 'SELinux policy'
+                    - type: STRING
+                      name: columns.3.name
+                      value: Policy
+                    - type: INTEGER
+                      name: columns.4.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.4.display_value_as
+                      value: '1'
+                    - type: STRING
+                      name: columns.4.highlights.0.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.4.highlights.0.pattern
+                      value: '^active$'
+                    - type: STRING
+                      name: columns.4.highlights.1.color
+                      value: E45959
+                    - type: STRING
+                      name: columns.4.highlights.1.pattern
+                      value: '.*'
+                    - type: STRING
+                      name: columns.4.item
+                      value: 'auditd: State'
+                    - type: STRING
+                      name: columns.4.name
+                      value: auditd
+                    - type: INTEGER
+                      name: columns.5.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.5.display_value_as
+                      value: '1'
+                    - type: STRING
+                      name: columns.5.highlights.0.color
+                      value: 00C48C
+                    - type: STRING
+                      name: columns.5.highlights.0.pattern
+                      value: '^active$'
+                    - type: STRING
+                      name: columns.5.highlights.1.color
+                      value: E45959
+                    - type: STRING
+                      name: columns.5.highlights.1.pattern
+                      value: '.*'
+                    - type: STRING
+                      name: columns.5.item
+                      value: 'Denials logger: State'
+                    - type: STRING
+                      name: columns.5.name
+                      value: 'Denials logger'
+                    - type: INTEGER
+                      name: columns.6.aggregate_function
+                      value: '5'
+                    - type: INTEGER
+                      name: columns.6.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.6.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.6.item
+                      value: 'AVC denials: Blocked'
+                    - type: STRING
+                      name: columns.6.name
+                      value: 'Blocked, 24 h'
+                    - type: STRING
+                      name: columns.6.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: columns.6.time_period.to
+                      value: now
+                    - type: INTEGER
+                      name: columns.7.aggregate_function
+                      value: '5'
+                    - type: INTEGER
+                      name: columns.7.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.7.decimal_places
+                      value: '0'
+                    - type: STRING
+                      name: columns.7.item
+                      value: 'AVC denials: Permissive'
+                    - type: STRING
+                      name: columns.7.name
+                      value: 'Permissive, 24 h'
+                    - type: STRING
+                      name: columns.7.time_period.from
+                      value: now-24h
+                    - type: STRING
+                      name: columns.7.time_period.to
+                      value: now
+                    - type: INTEGER
+                      name: columns.8.aggregate_function
+                      value: '5'
+                    - type: INTEGER
+                      name: columns.8.data
+                      value: '1'
+                    - type: INTEGER
+                      name: columns.8.decimal_places
+                      value: '0'
+                    - type: INTEGER
+                      name: columns.8.display
+                      value: '6'
+                    - type: STRING
+                      name: columns.8.item
+                      value: 'AVC denials: Total'
+                    - type: STRING
+                      name: columns.8.name
+                      value: 'All denials, 7 days'
+                    - type: STRING
+                      name: columns.8.sparkline.color
+                      value: FF465C
+                    - type: STRING
+                      name: columns.8.sparkline.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: columns.8.sparkline.time_period.to
+                      value: now
+                    - type: STRING
+                      name: columns.8.time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: columns.8.time_period.to
+                      value: now
+                    - type: STRING
+                      name: columnsthresholds.6.color.0
+                      value: 00C48C
+                    - type: STRING
+                      name: columnsthresholds.6.color.1
+                      value: E45959
+                    - type: STRING
+                      name: columnsthresholds.6.threshold.0
+                      value: '0'
+                    - type: STRING
+                      name: columnsthresholds.6.threshold.1
+                      value: '1'
+                    - type: STRING
+                      name: columnsthresholds.7.color.0
+                      value: 00C48C
+                    - type: STRING
+                      name: columnsthresholds.7.color.1
+                      value: FFBF59
+                    - type: STRING
+                      name: columnsthresholds.7.threshold.0
+                      value: '0'
+                    - type: STRING
+                      name: columnsthresholds.7.threshold.1
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: SELST
+                - type: svggraph
+                  name: 'AVC denials per hour: blocked and permissive'
+                  'y': '2'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: INTEGER
+                      name: ds.0.aggregate_function
+                      value: '5'
+                    - type: STRING
+                      name: ds.0.aggregate_interval
+                      value: 1h
+                    - type: STRING
+                      name: ds.0.color.0
+                      value: FF465C
+                    - type: STRING
+                      name: ds.0.color.1
+                      value: FFBF59
+                    - type: INTEGER
+                      name: ds.0.dataset_type
+                      value: '0'
+                    - type: ITEM
+                      name: ds.0.itemids.0
+                      value:
+                        host: 'SELinux by Zabbix agent 2 active'
+                        key: 'log.count[/var/log/selinux_denials.log,"avc:\s+denied.*\spermissive=0",,,skip]'
+                    - type: ITEM
+                      name: ds.0.itemids.1
+                      value:
+                        host: 'SELinux by Zabbix agent 2 active'
+                        key: 'log.count[/var/log/selinux_denials.log,"avc:\s+denied.*\spermissive=1",,,skip]'
+                    - type: INTEGER
+                      name: ds.0.stacked
+                      value: '1'
+                    - type: INTEGER
+                      name: ds.0.type
+                      value: '3'
+                    - type: STRING
+                      name: lefty_min
+                      value: '0'
+                    - type: INTEGER
+                      name: legend_statistic
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: SELGR
+                    - type: INTEGER
+                      name: righty
+                      value: '0'
+                    - type: STRING
+                      name: time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: time_period.to
+                      value: now
+                - type: itemhistory
+                  name: 'Latest AVC denials'
+                  'y': '8'
+                  width: '72'
+                  height: '8'
+                  fields:
+                    - type: ITEM
+                      name: columns.0.itemid
+                      value:
+                        host: 'SELinux by Zabbix agent 2 active'
+                        key: selinux.avc.process
+                    - type: STRING
+                      name: columns.0.name
+                      value: Process
+                    - type: ITEM
+                      name: columns.1.itemid
+                      value:
+                        host: 'SELinux by Zabbix agent 2 active'
+                        key: selinux.avc.access
+                    - type: STRING
+                      name: columns.1.name
+                      value: Access
+                    - type: ITEM
+                      name: columns.2.itemid
+                      value:
+                        host: 'SELinux by Zabbix agent 2 active'
+                        key: selinux.avc.types
+                    - type: STRING
+                      name: columns.2.name
+                      value: 'Source → target type'
+                    - type: STRING
+                      name: columns.3.highlights.0.color
+                      value: E45959
+                    - type: STRING
+                      name: columns.3.highlights.0.pattern
+                      value: '^blocked$'
+                    - type: STRING
+                      name: columns.3.highlights.1.color
+                      value: FFBF59
+                    - type: STRING
+                      name: columns.3.highlights.1.pattern
+                      value: '^permissive$'
+                    - type: ITEM
+                      name: columns.3.itemid
+                      value:
+                        host: 'SELinux by Zabbix agent 2 active'
+                        key: selinux.avc.result
+                    - type: STRING
+                      name: columns.3.name
+                      value: Result
+                    - type: INTEGER
+                      name: layout
+                      value: '1'
+                    - type: STRING
+                      name: reference
+                      value: SELHI
+                    - type: INTEGER
+                      name: show_lines
+                      value: '25'
+                    - type: INTEGER
+                      name: show_timestamp
+                      value: '1'
+                    - type: STRING
+                      name: time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: time_period.to
+                      value: now
+                - type: problems
+                  name: 'SELinux and auditd problems'
+                  x: '36'
+                  'y': '2'
+                  width: '36'
+                  height: '6'
+                  fields:
+                    - type: STRING
+                      name: reference
+                      value: SELPR
+                    - type: INTEGER
+                      name: show_opdata
+                      value: '1'
+                    - type: INTEGER
+                      name: show_tags
+                      value: '2'
+                    - type: INTEGER
+                      name: tags.0.operator
+                      value: '1'
+                    - type: STRING
+                      name: tags.0.tag
+                      value: source
+                    - type: STRING
+                      name: tags.0.value
+                      value: selinux
+                    - type: INTEGER
+                      name: tags.1.operator
+                      value: '1'
+                    - type: STRING
+                      name: tags.1.tag
+                      value: source
+                    - type: STRING
+                      name: tags.1.value
+                      value: auditd
+                    - type: STRING
+                      name: tag_priority
+                      value: 'domain,class'
+            - name: 'AVC records'
+              widgets:
+                - type: itemhistory
+                  name: 'AVC records with PID and full contexts'
+                  width: '72'
+                  height: '12'
+                  fields:
+                    - type: ITEM
+                      name: columns.0.itemid
+                      value:
+                        host: 'SELinux by Zabbix agent 2 active'
+                        key: 'log[/var/log/selinux_denials.log,"type=AVC msg=audit\([0-9.]+:[0-9]+\): avc:\s+denied\s+\{\s*([^}]*[^} ])\s*\}\s+for\s+pid=([0-9]+)\s+comm=\"?([^\" ]*)\"?(?:.*?\s(?:name|path|dest)=\"?([^\" ]*)\"?)?.*\sscontext=([^ ]+)\s+tcontext=([^ ]+)\s+tclass=([^ ]+)\s+permissive=([01])",,,skip,"Comm: \3 | PID: \2 | Permission: \1 | Object: \4 | Class: \7 | SContext: \5 | TContext: \6 | Permissive: \8"]'
+                    - type: INTEGER
+                      name: columns.0.monospace_font
+                      value: '1'
+                    - type: STRING
+                      name: columns.0.name
+                      value: 'AVC record'
+                    - type: STRING
+                      name: reference
+                      value: SELRC
+                    - type: INTEGER
+                      name: show_lines
+                      value: '100'
+                    - type: INTEGER
+                      name: show_timestamp
+                      value: '1'
+                    - type: STRING
+                      name: time_period.from
+                      value: now-7d
+                    - type: STRING
+                      name: time_period.to
+                      value: now
+      valuemaps:
+        - uuid: f7bbde78ee504aaabdbff7a766ba6a06
+          name: 'SELinux status'
+          mappings:
+            - value: '1'
+              newvalue: Enforcing
+            - value: '0'
+              newvalue: Permissive
+            - value: '2'
+              newvalue: Disabled
+            - type: DEFAULT
+              newvalue: Unknown

@@ -1,0 +1,12 @@
+[Unit]
+Description=SELinux AVC Denial Logger by initMAX s.r.o.
+After=auditd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/selinux_denials_logger.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
